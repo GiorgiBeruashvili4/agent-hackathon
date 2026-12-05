@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "merchant_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "merchant_signature": {
+      "minLength": 1,
+      "title": "Merchant Signature",
+      "type": "string"
+    },
+    "price_gel": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Price Gel"
+    },
+    "product_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "format": "uuid",
+      "title": "Quote Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "merchant_id",
+    "product_id",
+    "price_gel",
+    "expires_at",
+    "merchant_signature"
+  ],
+  "title": "Quote",
+  "type": "object"
+}

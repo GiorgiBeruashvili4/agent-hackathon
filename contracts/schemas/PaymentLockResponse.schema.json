@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "escrow_ref": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Escrow Ref",
+      "type": "string"
+    }
+  },
+  "required": [
+    "escrow_ref"
+  ],
+  "title": "PaymentLockResponse",
+  "type": "object"
+}

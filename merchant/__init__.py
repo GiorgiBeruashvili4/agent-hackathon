@@ -1,0 +1,1 @@
+"""TrustCart merchant service."""

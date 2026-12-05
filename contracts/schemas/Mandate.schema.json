@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "ConditionOperator": {
+      "enum": [
+        "eq",
+        "ne",
+        "gte",
+        "lte",
+        "gt",
+        "lt",
+        "in",
+        "contains",
+        "exists"
+      ],
+      "title": "ConditionOperator",
+      "type": "string"
+    },
+    "MustHaveCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/ConditionOperator"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "key",
+        "op"
+      ],
+      "title": "MustHaveCondition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "allowed_merchants": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Merchants",
+      "type": "array"
+    },
+    "budget_gel": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Budget Gel"
+    },
+    "category": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Category",
+      "type": "string"
+    },
+    "city": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "City",
+      "type": "string"
+    },
+    "deliver_by": {
+      "format": "date-time",
+      "title": "Deliver By",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "mandate_id": {
+      "format": "uuid",
+      "title": "Mandate Id",
+      "type": "string"
+    },
+    "must_have": {
+      "items": {
+        "$ref": "#/$defs/MustHaveCondition"
+      },
+      "title": "Must Have",
+      "type": "array"
+    },
+    "nice_to_have": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Nice To Have",
+      "type": "array"
+    },
+    "user_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "User Id",
+      "type": "string"
+    },
+    "user_public_key": {
+      "minLength": 1,
+      "title": "User Public Key",
+      "type": "string"
+    },
+    "user_signature": {
+      "minLength": 1,
+      "title": "User Signature",
+      "type": "string"
+    }
+  },
+  "required": [
+    "user_id",
+    "category",
+    "budget_gel",
+    "deliver_by",
+    "city",
+    "allowed_merchants",
+    "expires_at",
+    "user_public_key",
+    "user_signature"
+  ],
+  "title": "Mandate",
+  "type": "object"
+}

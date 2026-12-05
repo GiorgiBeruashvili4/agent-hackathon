@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "ConditionOperator": {
+      "enum": [
+        "eq",
+        "ne",
+        "gte",
+        "lte",
+        "gt",
+        "lt",
+        "in",
+        "contains",
+        "exists"
+      ],
+      "title": "ConditionOperator",
+      "type": "string"
+    },
+    "MustHaveCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/ConditionOperator"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "key",
+        "op"
+      ],
+      "title": "MustHaveCondition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "allowed_merchants": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Merchants",
+      "type": "array"
+    },
+    "budget_gel": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Budget Gel"
+    },
+    "category": {
+      "title": "Category",
+      "type": "string"
+    },
+    "city": {
+      "title": "City",
+      "type": "string"
+    },
+    "deliver_by": {
+      "format": "date-time",
+      "title": "Deliver By",
+      "type": "string"
+    },
+    "must_have": {
+      "items": {
+        "$ref": "#/$defs/MustHaveCondition"
+      },
+      "title": "Must Have",
+      "type": "array"
+    },
+    "nice_to_have": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Nice To Have",
+      "type": "array"
+    }
+  },
+  "required": [
+    "category",
+    "must_have",
+    "nice_to_have",
+    "budget_gel",
+    "deliver_by",
+    "city",
+    "allowed_merchants"
+  ],
+  "title": "MandateRequirements",
+  "type": "object"
+}

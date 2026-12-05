@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "mandate_id": {
+      "format": "uuid",
+      "title": "Mandate Id",
+      "type": "string"
+    },
+    "merchant_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "product_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "format": "uuid",
+      "title": "Quote Id",
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "mandate_id",
+    "merchant_id",
+    "product_id",
+    "quote_id"
+  ],
+  "title": "PurchaseRequest",
+  "type": "object"
+}

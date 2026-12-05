@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "entry_hash": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Entry Hash",
+      "type": "string"
+    },
+    "event_id": {
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "event_id",
+    "entry_hash"
+  ],
+  "title": "PaymentMemoRequest",
+  "type": "object"
+}

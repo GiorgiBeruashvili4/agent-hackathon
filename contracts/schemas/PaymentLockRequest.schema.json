@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "amount_gel": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Amount Gel"
+    },
+    "currency": {
+      "const": "GEL",
+      "default": "GEL",
+      "title": "Currency",
+      "type": "string"
+    },
+    "order_id": {
+      "format": "uuid",
+      "title": "Order Id",
+      "type": "string"
+    },
+    "payout_wallet": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Payout Wallet",
+      "type": "string"
+    }
+  },
+  "required": [
+    "order_id",
+    "amount_gel",
+    "payout_wallet"
+  ],
+  "title": "PaymentLockRequest",
+  "type": "object"
+}

@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "enum": [
+        "approve",
+        "reject"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "order_id": {
+      "format": "uuid",
+      "title": "Order Id",
+      "type": "string"
+    },
+    "reviewer": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Reviewer",
+      "type": "string"
+    }
+  },
+  "required": [
+    "order_id",
+    "action",
+    "reviewer"
+  ],
+  "title": "ApprovalRequest",
+  "type": "object"
+}
