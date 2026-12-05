@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "control_order_id": {
+      "format": "uuid",
+      "title": "Control Order Id",
+      "type": "string"
+    },
+    "escrow_ref": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Escrow Ref",
+      "type": "string"
+    },
+    "merchant_id": {
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "product_id": {
+      "title": "Product Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "format": "uuid",
+      "title": "Quote Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "control_order_id",
+    "merchant_id",
+    "product_id",
+    "quote_id",
+    "escrow_ref"
+  ],
+  "title": "CreateMerchantOrder",
+  "type": "object"
+}

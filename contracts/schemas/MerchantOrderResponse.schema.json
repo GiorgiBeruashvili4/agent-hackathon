@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "control_order_id": {
+      "format": "uuid",
+      "title": "Control Order Id",
+      "type": "string"
+    },
+    "merchant_id": {
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "merchant_order_id": {
+      "title": "Merchant Order Id",
+      "type": "string"
+    },
+    "product_id": {
+      "title": "Product Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "format": "uuid",
+      "title": "Quote Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "created",
+        "shipped",
+        "delivered"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "merchant_order_id",
+    "control_order_id",
+    "merchant_id",
+    "product_id",
+    "quote_id",
+    "status"
+  ],
+  "title": "MerchantOrderResponse",
+  "type": "object"
+}

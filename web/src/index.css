@@ -1,9 +1,7 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
 
 :root {
-  font-family: Inter, "Noto Sans Georgian", system-ui, sans-serif;
+  font-family: Inter, "Noto Sans Georgian", ui-sans-serif, system-ui, sans-serif;
   color: #172033;
   background: #f6f7fb;
   font-synthesis: none;
@@ -20,6 +18,10 @@ button,
 input,
 textarea {
   font: inherit;
+}
+
+button {
+  cursor: pointer;
 }
 
 button:focus-visible,

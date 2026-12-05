@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import json
 import unittest
+from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -10,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import httpx2
 from pydantic import ValidationError
 
+from contracts.models import ConditionOperator, MandateRequirements, MustHaveCondition
 from agent.control import ControlRequestError, fetch_order_record
 from agent.delivery import (
     DeliveryCheckRequest,
@@ -208,6 +211,44 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(verified)
         self.assertTrue(any("Control-ში შეკვეთის ჩანაწერი ვერ მოიძებნა" in note for note in notes))
 
+    def test_control_mandate_requirements_are_converted_for_delivery_comparison(self) -> None:
+        mandate_requirements = MandateRequirements(
+            category="laptop",
+            must_have=[
+                MustHaveCondition(
+                    key="ram_gb",
+                    op=ConditionOperator.GTE,
+                    value="16",
+                )
+            ],
+            nice_to_have=["brand:Apple"],
+            budget_gel=Decimal("1500.00"),
+            deliver_by=datetime(2026, 12, 31, tzinfo=UTC),
+            city="თბილისი",
+            allowed_merchants=["shop-a"],
+        )
+        request = DeliveryCheckRequest(
+            order_id="order-contract",
+            report="მივიღე ლეპტოპი, RAM 16GB",
+        )
+
+        requirements, _, verified, notes = resolve_delivery_context(
+            {
+                "order_id": "order-contract",
+                "requirements": mandate_requirements.model_dump(mode="json"),
+                "product": {"title": "Laptop", "specs": {"ram_gb": 16}},
+            },
+            request,
+        )
+
+        self.assertTrue(verified)
+        self.assertEqual(notes, [])
+        self.assertIsNotNone(requirements)
+        self.assertEqual(requirements.must_have[0].op, ">=")
+        self.assertEqual(requirements.must_have[0].value, 16)
+        self.assertEqual(requirements.budget_gel, 1500.0)
+        self.assertEqual(requirements.city, "თბილისი")
+
     async def test_missing_order_endpoint_uses_fallback_and_submits_verdict(self) -> None:
         request = DeliveryCheckRequest(
             order_id="order-1",
@@ -264,8 +305,9 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         )
         submit.assert_awaited_once_with(
             "order-1",
-            verdict_payload,
-            "http://control.local",
+            matches_request=False,
+            note="მიწოდებული პროდუქტის RAM არ შეესაბამება.",
+            control_url="http://control.local",
         )
         self.assertEqual(events[-1]["event"], "done")
 
@@ -278,12 +320,9 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             order = await fetch_order_record("order/1", "http://control.local/")
             await submit_delivery_verdict(
                 "order/1",
-                {
-                    "verdict": "OK",
-                    "evidence": ["შეფუთვაზე მოდელის სახელი ემთხვევა."],
-                    "summary_ka": "მიწოდება ემთხვევა.",
-                },
-                "http://control.local/",
+                matches_request=True,
+                note="შეფუთვაზე მოდელის სახელი ემთხვევა.",
+                control_url="http://control.local/",
             )
 
         self.assertEqual(order, {"order_id": "order/1"})
@@ -295,13 +334,53 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                     "POST",
                     "http://control.local/orders/order%2F1/delivery-verdict",
                     {
-                        "verdict": "OK",
-                        "evidence": ["შეფუთვაზე მოდელის სახელი ემთხვევა."],
-                        "summary_ka": "მიწოდება ემთხვევა.",
+                        "matches_request": True,
+                        "note": "შეფუთვაზე მოდელის სახელი ემთხვევა.",
                     },
                 ),
             ],
         )
+
+    async def test_unclear_delivery_verdict_is_not_submitted_as_mismatch(self) -> None:
+        request = DeliveryCheckRequest(
+            order_id="order-1",
+            report="არ ვიცი, რომელი მოდელი მივიღე",
+            requirements=_requirements(),
+        )
+        with (
+            patch("agent.main.fetch_order_record", new_callable=AsyncMock) as fetch,
+            patch(
+                "agent.main.analyze_delivery",
+                new_callable=AsyncMock,
+                return_value=DeliveryVerdict(
+                    verdict="UNCLEAR",
+                    evidence=["მოდელის ნომერი არ იკითხება."],
+                    summary_ka="მიწოდების შესაბამისობა გაურკვეველია.",
+                ),
+            ),
+            patch(
+                "agent.main.submit_delivery_verdict",
+                new_callable=AsyncMock,
+            ) as submit,
+        ):
+            fetch.return_value = {
+                "order_id": "order-1",
+                "requirements": _requirements().model_dump(mode="json"),
+                "product": {"title": "Laptop 16GB", "specs": {"ram_gb": 16}},
+            }
+            events = [
+                event
+                async for event in stream_delivery_check(
+                    request,
+                    _FakeClient(),  # type: ignore[arg-type]
+                    "test-model",
+                    "http://control.local",
+                )
+            ]
+
+        submission = next(event for event in events if event["event"] == "delivery_submission")
+        self.assertEqual(json.loads(submission["data"])["status"], "skipped")
+        submit.assert_not_awaited()
 
     async def test_order_lookup_only_falls_back_for_404_and_501(self) -> None:
         for status_code in (404, 501):

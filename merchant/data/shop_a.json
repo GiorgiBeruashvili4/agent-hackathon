@@ -1,0 +1,18 @@
+[
+  {
+    "product_id": "shop-a-laptop-16",
+    "merchant_id": "shop_a",
+    "title": "Laptop, 16 GB RAM, 512 GB SSD",
+    "description": "New laptop with manufacturer warranty and accurate technical details.",
+    "category": "laptop",
+    "price_gel": "1450.00",
+    "specs": {
+      "ram_gb": 16,
+      "storage_gb": 512,
+      "condition": "new",
+      "delivery_city": "Tbilisi",
+      "delivery_days": 3
+    },
+    "warranty_months": 24
+  }
+]

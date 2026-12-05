@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
+from decimal import Decimal
 from typing import Any, Literal
 
 from google import genai
@@ -16,13 +18,21 @@ from pydantic import (
     model_validator,
 )
 
+from contracts.models import MandateRequirements
 from agent.gemini_schema import gemini_response_json_schema
-from agent.requirements import Requirements
+from agent.requirements import RequirementRule, Requirements
 from agent.merchant import wrap_untrusted_content
 
 
 MAX_DELIVERY_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_DELIVERY_IMAGE_BASE64_CHARS = 4 * ((MAX_DELIVERY_IMAGE_BYTES + 2) // 3)
+_CONTRACT_OPERATORS = {
+    "eq": "==",
+    "gte": ">=",
+    "lte": "<=",
+    "in": "in",
+}
+_NUMERIC_REQUIREMENT_KEYS = {"ram_gb", "storage_gb", "screen_size_in"}
 
 
 class DeliveryVerdict(BaseModel):
@@ -118,8 +128,8 @@ def resolve_delivery_context(
                 notes.append("მოწოდებული Requirements შეკვეთის mandate_id-ს ვერ დაუკავშირდა.")
             continue
         try:
-            requirements = Requirements.model_validate(source)
-        except ValidationError:
+            requirements = _requirements_from_source(source)
+        except (ValidationError, ValueError):
             notes.append("მოთხოვნების წყარო არასწორია; ის შედარებისთვის არ გამოიყენება.")
             continue
         break
@@ -139,6 +149,58 @@ def resolve_delivery_context(
         notes.append("შეკვეთასთან დაკავშირებული საწყისი Requirements ვერ მოიძებნა.")
 
     return requirements, sanitize_order_record(order, request.order_id), order_verified, notes
+
+
+def _requirements_from_source(source: Any) -> Requirements:
+    source_data = (
+        source.model_dump(mode="python")
+        if isinstance(source, BaseModel)
+        else source
+    )
+    try:
+        return Requirements.model_validate(source_data)
+    except ValidationError:
+        mandate_requirements = MandateRequirements.model_validate(source_data)
+
+    rules: list[RequirementRule] = []
+    for condition in mandate_requirements.must_have:
+        operator = _CONTRACT_OPERATORS.get(condition.op.value)
+        if operator is None:
+            raise ValueError("The mandate uses an unsupported comparison operator.")
+        value = condition.value
+        if isinstance(value, Decimal):
+            value = _decimal_to_number(value)
+        elif (
+            condition.key in _NUMERIC_REQUIREMENT_KEYS
+            and isinstance(value, str)
+            and re.fullmatch(r"-?\d+(?:\.\d+)?", value.strip())
+        ):
+            numeric_value = Decimal(value.strip())
+            value = _decimal_to_number(numeric_value)
+        if isinstance(value, list):
+            value = [str(item) for item in value]
+        rules.append(
+            RequirementRule(
+                key=condition.key,
+                op=operator,
+                value=value,
+            )
+        )
+
+    return Requirements(
+        category=mandate_requirements.category,
+        must_have=rules,
+        nice_to_have=[],
+        budget_gel=float(mandate_requirements.budget_gel),
+        deliver_by=mandate_requirements.deliver_by.isoformat(),
+        city=mandate_requirements.city,
+    )
+
+
+def _decimal_to_number(value: Decimal) -> int | float:
+    if value == value.to_integral_value():
+        return int(value)
+    return float(value)
 
 
 async def analyze_delivery(

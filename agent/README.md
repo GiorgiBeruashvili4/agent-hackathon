@@ -20,6 +20,9 @@ Python client. The agent submits purchase requests only to
 `POST /purchase-requests` on control, using product, merchant, and quote
 identifiers. Guard decisions and nested order/approval identifiers returned by
 Control are normalized and emitted in the `approval` SSE event.
+Purchase requests use the shared `PurchaseRequest` contract and require the UUID
+of a mandate already registered with Control; the agent does not create or sign
+mandates. No price or wallet data is sent in the request.
 Requirement extraction normalizes common Georgian and transliterated product
 terms before Gemini structured output. It sends only the user's prompt to the
 extractor; merchant tool responses are not part of that input.
@@ -50,7 +53,9 @@ $env:RUN_LIVE_GEMINI = "1"
 Remove-Item Env:\RUN_LIVE_GEMINI
 ```
 
-`POST /chat` accepts a JSON body such as `{"message":"Find me a notebook"}`.
+`POST /chat` accepts a JSON body such as
+`{"message":"Find me a notebook","mandate_id":null}`. Supply a registered
+`mandate_id` when the user requests a purchase.
 The response body is an SSE stream; clients can read each `event:` and its
 JSON-encoded `data:` payload. Merchant MCP calls have a 10-second timeout, and
 the agent limits each turn to 15 tool calls, including automatic product-detail
@@ -66,6 +71,8 @@ requirements from Control's `GET /orders/{id}`. The UI also sends session
 fallback `requirements` and `order_record` product context for cases where the
 order lookup returns 404/501. Its SSE
 stream emits progress, a structured `delivery_verdict` (`OK`, `MISMATCH`, or
-`UNCLEAR`), and the Control submission status. The verdict is submitted to
-`POST /orders/{id}/delivery-verdict`; payment and price metadata are not passed
-to Gemini or included in that submission.
+`UNCLEAR`), and the Control submission status. `OK` and `MISMATCH` map to
+Control's `matches_request` boolean at `POST /orders/{id}/delivery-verdict`.
+`UNCLEAR` remains in the stream but is not submitted because the shared Control
+contract has no unknown state. Payment and price metadata are not passed to
+Gemini or included in the verdict submission.

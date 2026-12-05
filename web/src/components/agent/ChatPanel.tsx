@@ -5,6 +5,8 @@ interface ChatPanelProps {
   messages: ChatMessage[];
   steps: AgentStep[];
   busy: boolean;
+  mandateId: string;
+  onMandateIdChange: (value: string) => void;
   onSend: (message: string) => void;
 }
 
@@ -12,6 +14,8 @@ export default function ChatPanel({
   messages,
   steps,
   busy,
+  mandateId,
+  onMandateIdChange,
   onSend,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
@@ -69,6 +73,20 @@ export default function ChatPanel({
       </div>
 
       <form onSubmit={submit} className="border-t border-slate-100 p-4">
+        <label
+          className="mb-1 block text-xs font-medium text-slate-600"
+          htmlFor="agent-mandate-id"
+        >
+          წინასწარ რეგისტრირებული mandate ID (შესყიდვისთვის)
+        </label>
+        <input
+          id="agent-mandate-id"
+          value={mandateId}
+          onChange={(event) => onMandateIdChange(event.target.value)}
+          maxLength={36}
+          placeholder="UUID"
+          className="mb-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+        />
         <label className="sr-only" htmlFor="agent-message">
           შეტყობინება
         </label>

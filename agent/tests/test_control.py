@@ -1,9 +1,20 @@
 from __future__ import annotations
 
 import unittest
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 from unittest.mock import AsyncMock, patch
 
+from contracts.models import (
+    DecisionKind,
+    GuardDecision,
+    Order,
+    PurchaseRequest,
+    PurchaseResponse,
+)
+from contracts.order_state import OrderState
 from agent.control import (
     ControlRequestError,
     ControlPurchaseResult,
@@ -13,6 +24,18 @@ from agent.control import (
 from agent.main import _handle_purchase_request
 from agent.requirements import Requirements
 from agent.comparison import candidate_from_records
+
+MANDATE_ID = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+QUOTE_ID = UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+
+
+def _purchase_request() -> PurchaseRequest:
+    return PurchaseRequest(
+        mandate_id=MANDATE_ID,
+        product_id="p-1",
+        merchant_id="m-1",
+        quote_id=QUOTE_ID,
+    )
 
 
 class _FakeResponse:
@@ -41,38 +64,76 @@ class _FakeHTTPClient:
     async def __aexit__(self, *args: Any) -> None:
         return None
 
-    async def post(self, url: str, *, json: dict[str, str]) -> _FakeResponse:
+    async def post(self, url: str, *, json: dict[str, Any]) -> _FakeResponse:
         self.calls.append((url, json))
         return self.response
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
-    async def test_control_request_posts_only_identifiers_and_handles_approval(self) -> None:
+    async def test_control_request_posts_contract_identifiers_without_price_or_wallet(self) -> None:
         client = _FakeHTTPClient()
         with patch("agent.control.httpx2.AsyncClient", return_value=client):
             result = await submit_purchase_request(
-                product_id="p-1",
-                merchant_id="m-1",
-                quote_id="q-1",
+                purchase=_purchase_request(),
                 control_url="http://control.local/",
             )
 
+        self.assertEqual(client.calls[0][0], "http://control.local/purchase-requests")
+        request_payload = client.calls[0][1]
         self.assertEqual(
-            client.calls,
-            [
-                (
-                    "http://control.local/purchase-requests",
-                    {
-                        "product_id": "p-1",
-                        "merchant_id": "m-1",
-                        "quote_id": "q-1",
-                    },
-                )
-            ],
+            set(request_payload),
+            {
+                "request_id",
+                "mandate_id",
+                "merchant_id",
+                "product_id",
+                "quote_id",
+                "requested_at",
+            },
         )
+        self.assertEqual(request_payload["mandate_id"], str(MANDATE_ID))
+        self.assertEqual(request_payload["quote_id"], str(QUOTE_ID))
+        self.assertNotIn("price", request_payload)
+        self.assertNotIn("wallet", request_payload)
         self.assertEqual(result.status, "pending_approval")
         self.assertEqual(result.request_id, "pr-1")
         self.assertEqual(result.approval_id, "a-1")
+
+    async def test_purchase_response_parses_canonical_contract_models(self) -> None:
+        order_id = UUID("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+        now = datetime.now(UTC)
+        decision = GuardDecision(
+            decision=DecisionKind.ALLOW,
+            reason="All mandate rules passed.",
+            rule_breakdown=[],
+            order_id=order_id,
+        )
+        order = Order(
+            order_id=order_id,
+            mandate_id=MANDATE_ID,
+            merchant_id="m-1",
+            product_id="p-1",
+            quote_id=QUOTE_ID,
+            price_gel=Decimal("999.00"),
+            state=OrderState.APPROVED,
+            guard_decision=decision,
+            created_at=now,
+            updated_at=now,
+        )
+        response = _FakeResponse(
+            PurchaseResponse(decision=decision, order=order).model_dump(mode="json")
+        )
+        client = _FakeHTTPClient(response=response)
+
+        with patch("agent.control.httpx2.AsyncClient", return_value=client):
+            result = await submit_purchase_request(
+                purchase=_purchase_request(),
+                control_url="http://control.local",
+            )
+
+        self.assertEqual(result.status, "approved")
+        self.assertEqual(result.order_id, str(order_id))
+        self.assertEqual(result.approval_id, str(order_id))
 
     def test_purchase_requires_explicit_user_intent(self) -> None:
         self.assertTrue(has_explicit_purchase_intent("მინდა ამ ლეპტოპის შეძენა"))
@@ -82,16 +143,45 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(has_explicit_purchase_intent("I don't want to buy this laptop"))
         self.assertFalse(has_explicit_purchase_intent("არ მინდა ლეპტოპის შეძენა"))
 
+    async def test_purchase_requires_a_registered_mandate_id(self) -> None:
+        with patch("agent.main.submit_purchase_request", new_callable=AsyncMock) as submit:
+            result, submitted, blocked = await _handle_purchase_request(
+                arguments={
+                    "product_id": "p-1",
+                    "merchant_id": "m-1",
+                    "quote_id": str(QUOTE_ID),
+                },
+                user_message="მინდა პროდუქტის შეძენა",
+                control_url="http://control.local",
+                quotes={str(QUOTE_ID): ("p-1", "m-1")},
+                candidates=[],
+                requirements=Requirements(
+                    category="phone",
+                    must_have=[],
+                    nice_to_have=[],
+                    budget_gel=None,
+                    deliver_by=None,
+                ),
+                purchase_blocked=False,
+                reasoning_notes=[],
+            )
+
+        self.assertIn("error", result)
+        self.assertIsNone(submitted)
+        self.assertTrue(blocked)
+        submit.assert_not_awaited()
+
     async def test_purchase_is_rejected_without_a_compared_candidate(self) -> None:
         result, submitted, blocked = await _handle_purchase_request(
             arguments={
                 "product_id": "p-1",
                 "merchant_id": "m-1",
-                "quote_id": "q-1",
+                "quote_id": str(QUOTE_ID),
             },
+            mandate_id=MANDATE_ID,
             user_message="მინდა პროდუქტის შეძენა",
             control_url="http://control.local",
-            quotes={"q-1": ("p-1", "m-1")},
+            quotes={str(QUOTE_ID): ("p-1", "m-1")},
             candidates=[],
             requirements=Requirements(
                 category="phone",
@@ -122,11 +212,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 arguments={
                     "product_id": "p-1",
                     "merchant_id": "m-1",
-                    "quote_id": "q-1",
+                    "quote_id": str(QUOTE_ID),
                 },
+                mandate_id=MANDATE_ID,
                 user_message="მინდა პროდუქტის შეძენა",
                 control_url="http://control.local",
-                quotes={"q-1": ("p-1", "m-1")},
+                quotes={str(QUOTE_ID): ("p-1", "m-1")},
                 candidates=[candidate],
                 requirements=Requirements(
                     category="phone",
@@ -163,11 +254,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 arguments={
                     "product_id": "p-1",
                     "merchant_id": "m-1",
-                    "quote_id": "q-1",
+                    "quote_id": str(QUOTE_ID),
                 },
+                mandate_id=MANDATE_ID,
                 user_message="მინდა პროდუქტის შეძენა",
                 control_url="http://control.local",
-                quotes={"q-1": ("p-1", "m-1")},
+                quotes={str(QUOTE_ID): ("p-1", "m-1")},
                 candidates=[candidate],
                 requirements=Requirements(
                     category="phone",
@@ -217,11 +309,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                         arguments={
                             "product_id": "p-1",
                             "merchant_id": "m-1",
-                            "quote_id": "q-1",
+                            "quote_id": str(QUOTE_ID),
                         },
+                        mandate_id=MANDATE_ID,
                         user_message="მინდა პროდუქტის შეძენა",
                         control_url="http://control.local",
-                        quotes={"q-1": ("p-1", "m-1")},
+                        quotes={str(QUOTE_ID): ("p-1", "m-1")},
                         candidates=[candidate],
                         requirements=requirements,
                         purchase_blocked=False,
@@ -231,11 +324,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                         arguments={
                             "product_id": "p-1",
                             "merchant_id": "m-1",
-                            "quote_id": "q-1",
+                            "quote_id": str(QUOTE_ID),
                         },
+                        mandate_id=MANDATE_ID,
                         user_message="მინდა პროდუქტის შეძენა",
                         control_url="http://control.local",
-                        quotes={"q-1": ("p-1", "m-1")},
+                        quotes={str(QUOTE_ID): ("p-1", "m-1")},
                         candidates=[candidate],
                         requirements=requirements,
                         purchase_blocked=blocked,
@@ -266,9 +360,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 client = _FakeHTTPClient(response=response)
                 with patch("agent.control.httpx2.AsyncClient", return_value=client):
                     result = await submit_purchase_request(
-                        product_id="p-1",
-                        merchant_id="m-1",
-                        quote_id="q-1",
+                        purchase=_purchase_request(),
                         control_url="http://control.local",
                     )
                 self.assertEqual(result.status, expected_status)
@@ -319,9 +411,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 client = _FakeHTTPClient(response=_FakeResponse(payload))
                 with patch("agent.control.httpx2.AsyncClient", return_value=client):
                     result = await submit_purchase_request(
-                        product_id="p-1",
-                        merchant_id="m-1",
-                        quote_id="q-1",
+                        purchase=_purchase_request(),
                         control_url="http://control.local",
                     )
                 self.assertEqual(result.status, expected_status)
@@ -342,9 +432,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("agent.control.httpx2.AsyncClient", return_value=client):
             result = await submit_purchase_request(
-                product_id="p-1",
-                merchant_id="m-1",
-                quote_id="q-1",
+                purchase=_purchase_request(),
                 control_url="http://control.local",
             )
         self.assertEqual(result.status, "approved")

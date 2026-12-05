@@ -1,22 +1,23 @@
 {
   "additionalProperties": false,
   "properties": {
-    "quote_id": {
-      "minLength": 1,
-      "title": "Quote Id",
-      "type": "string"
-    },
-    "product_id": {
-      "minLength": 1,
-      "title": "Product Id",
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
       "type": "string"
     },
     "merchant_id": {
+      "maxLength": 128,
       "minLength": 1,
       "title": "Merchant Id",
       "type": "string"
     },
-    "amount": {
+    "merchant_signature": {
+      "minLength": 1,
+      "title": "Merchant Signature",
+      "type": "string"
+    },
+    "price_gel": {
       "anyOf": [
         {
           "exclusiveMinimum": 0.0,
@@ -26,26 +27,26 @@
           "type": "string"
         }
       ],
-      "title": "Amount"
+      "title": "Price Gel"
     },
-    "currency": {
-      "pattern": "^[A-Z]{3}$",
-      "title": "Currency",
+    "product_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Product Id",
       "type": "string"
     },
-    "expires_at": {
-      "format": "date-time",
-      "title": "Expires At",
+    "quote_id": {
+      "format": "uuid",
+      "title": "Quote Id",
       "type": "string"
     }
   },
   "required": [
-    "quote_id",
-    "product_id",
     "merchant_id",
-    "amount",
-    "currency",
-    "expires_at"
+    "product_id",
+    "price_gel",
+    "expires_at",
+    "merchant_signature"
   ],
   "title": "Quote",
   "type": "object"

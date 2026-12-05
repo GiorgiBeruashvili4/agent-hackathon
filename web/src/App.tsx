@@ -34,6 +34,7 @@ export default function App() {
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<SelectedOrder | null>(null);
   const [refreshAuditKey, setRefreshAuditKey] = useState(0);
+  const [mandateId, setMandateId] = useState("");
   const [busy, setBusy] = useState(false);
 
   const sendMessage = async (message: string) => {
@@ -53,19 +54,23 @@ export default function App() {
     setBusy(true);
 
     try {
-      await streamPost(agentEndpoint("/chat"), { message }, (event) => {
-        handleChatEvent(
-          event,
-          assistantId,
-          setMessages,
-          setSteps,
-          setComparisons,
-          setApproval,
-          setRequirements,
-          setActiveOrderId,
-          setSelectedOrder,
-        );
-      });
+      await streamPost(
+        agentEndpoint("/chat"),
+        { message, mandate_id: mandateId.trim() || null },
+        (event) => {
+          handleChatEvent(
+            event,
+            assistantId,
+            setMessages,
+            setSteps,
+            setComparisons,
+            setApproval,
+            setRequirements,
+            setActiveOrderId,
+            setSelectedOrder,
+          );
+        },
+      );
     } catch (error) {
       const content =
         error instanceof Error ? error.message : "მოთხოვნის გაგზავნა ვერ მოხერხდა.";
@@ -112,6 +117,8 @@ export default function App() {
             messages={messages}
             steps={steps}
             busy={busy}
+            mandateId={mandateId}
+            onMandateIdChange={setMandateId}
             onSend={(message) => void sendMessage(message)}
           />
           <ComparisonTable products={comparisons} />

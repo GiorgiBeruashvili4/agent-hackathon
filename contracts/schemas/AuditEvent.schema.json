@@ -1,46 +1,50 @@
 {
   "additionalProperties": false,
   "properties": {
+    "actor": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Actor",
+      "type": "string"
+    },
+    "entry_hash": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Entry Hash",
+      "type": "string"
+    },
     "event_id": {
+      "format": "uuid",
       "title": "Event Id",
+      "type": "string"
+    },
+    "event_type": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Event Type",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "prev_hash": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Prev Hash",
       "type": "string"
     },
     "timestamp": {
       "format": "date-time",
       "title": "Timestamp",
       "type": "string"
-    },
-    "actor": {
-      "minLength": 1,
-      "title": "Actor",
-      "type": "string"
-    },
-    "action": {
-      "minLength": 1,
-      "title": "Action",
-      "type": "string"
-    },
-    "resource_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Resource Id"
-    },
-    "details": {
-      "additionalProperties": true,
-      "title": "Details",
-      "type": "object"
     }
   },
   "required": [
     "actor",
-    "action"
+    "event_type",
+    "payload",
+    "prev_hash",
+    "entry_hash"
   ],
   "title": "AuditEvent",
   "type": "object"

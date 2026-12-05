@@ -5,6 +5,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 import httpx2
 from fastapi import FastAPI, HTTPException
@@ -70,6 +71,7 @@ MAX_TOOL_CALLS_PER_TURN = 15
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    mandate_id: UUID | None = None
 
 
 class ToolCallBudget:
@@ -129,6 +131,7 @@ async def stream_agent_steps(
     model: str,
     merchant_url: str = DEFAULT_MERCHANT_MCP_URL,
     control_url: str = DEFAULT_CONTROL_URL,
+    mandate_id: UUID | None = None,
 ) -> AsyncIterator[dict[str, str]]:
     yield _event("step", step="accepted")
     yield _event("step", step="normalizing_requirements")
@@ -155,6 +158,7 @@ async def stream_agent_steps(
                 session=session,
                 merchant_tools=merchant_tools,
                 control_url=control_url,
+                mandate_id=mandate_id,
             ):
                 yield event
     except (
@@ -180,6 +184,7 @@ async def _run_tool_loop(
     session: ClientSession,
     merchant_tools: dict[str, mcp_types.Tool],
     control_url: str,
+    mandate_id: UUID | None = None,
 ) -> AsyncIterator[dict[str, str]]:
     budget = ToolCallBudget()
     reasoning_notes: list[str] = []
@@ -303,6 +308,7 @@ async def _run_tool_loop(
                         requirements=requirements,
                         purchase_blocked=purchase_blocked,
                         reasoning_notes=reasoning_notes,
+                        mandate_id=mandate_id,
                     )
                 )
                 if updated_purchase_result is not None:
@@ -738,6 +744,7 @@ async def _handle_purchase_request(
     requirements: Requirements,
     purchase_blocked: bool,
     reasoning_notes: list[str],
+    mandate_id: UUID | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
     if purchase_blocked:
         note = (
@@ -746,17 +753,29 @@ async def _handle_purchase_request(
         )
         _record_reasoning(reasoning_notes, note)
         return {"error": "A purchase decision was already made for this turn."}, None, True
-    try:
-        purchase = PurchaseRequest.model_validate(arguments)
-    except ValidationError:
-        note = "შესყიდვის მოთხოვნის იდენტიფიკატორები არასწორია; მოთხოვნა არ იგზავნება."
-        _record_reasoning(reasoning_notes, note)
-        return {"error": "Invalid purchase request arguments."}, None, False
     if not has_explicit_purchase_intent(user_message):
         note = "მომხმარებელს შესყიდვა პირდაპირ არ მოუთხოვია; მოთხოვნა არ იგზავნება."
         _record_reasoning(reasoning_notes, note)
         return {"error": "The user has not explicitly requested a purchase."}, None, True
-    if quotes.get(purchase.quote_id) != (
+    if mandate_id is None:
+        note = (
+            "Control-ში წინასწარ რეგისტრირებული mandate_id არ არის მითითებული; "
+            "შესყიდვის მოთხოვნა არ იგზავნება."
+        )
+        _record_reasoning(reasoning_notes, note)
+        return {"error": "A registered mandate_id is required."}, None, True
+    try:
+        purchase = PurchaseRequest(
+            mandate_id=mandate_id,
+            product_id=arguments.get("product_id"),
+            merchant_id=arguments.get("merchant_id"),
+            quote_id=arguments.get("quote_id"),
+        )
+    except ValidationError:
+        note = "შესყიდვის მოთხოვნის იდენტიფიკატორები არასწორია; მოთხოვნა არ იგზავნება."
+        _record_reasoning(reasoning_notes, note)
+        return {"error": "Invalid purchase request arguments."}, None, False
+    if quotes.get(str(purchase.quote_id)) != (
         purchase.product_id,
         purchase.merchant_id,
     ):
@@ -780,9 +799,7 @@ async def _handle_purchase_request(
 
     try:
         result = await submit_purchase_request(
-            product_id=purchase.product_id,
-            merchant_id=purchase.merchant_id,
-            quote_id=purchase.quote_id,
+            purchase=purchase,
             control_url=control_url,
         )
     except ControlRequestError as exc:
@@ -900,10 +917,22 @@ async def stream_delivery_check(
 
     yield _event("step", step="submitting_verdict")
     try:
+        if verdict.verdict == "UNCLEAR":
+            yield _event(
+                "delivery_submission",
+                status="skipped",
+                message=(
+                    "შეფასება გაურკვეველია; Control-ის კონტრაქტი მხოლოდ "
+                    "თანხვედრა/შეუსაბამობის ბულის მნიშვნელობას იღებს."
+                ),
+            )
+            yield _event("done")
+            return
         await submit_delivery_verdict(
             request.order_id,
-            verdict.model_dump(mode="json"),
-            control_url,
+            matches_request=verdict.verdict == "OK",
+            note=verdict.summary_ka,
+            control_url=control_url,
         )
     except ControlRequestError as exc:
         logger.warning("Control delivery verdict submission failed")
@@ -982,6 +1011,7 @@ async def chat(request: ChatRequest) -> EventSourceResponse:
                 model,
                 merchant_url,
                 control_url,
+                request.mandate_id,
             ):
                 yield event
         finally:

@@ -59,21 +59,14 @@ def has_explicit_purchase_intent(user_prompt: str) -> bool:
 
 
 async def submit_purchase_request(
-    product_id: str,
-    merchant_id: str,
-    quote_id: str,
+    purchase: PurchaseRequest,
     control_url: str,
 ) -> ControlPurchaseResult:
-    purchase = PurchaseRequest(
-        product_id=product_id,
-        merchant_id=merchant_id,
-        quote_id=quote_id,
-    )
     try:
         async with httpx2.AsyncClient(timeout=10.0) as client:
             response = await client.post(
                 f"{control_url.rstrip('/')}/purchase-requests",
-                json=purchase.model_dump(),
+                json=purchase.model_dump(mode="json"),
             )
         response.raise_for_status()
     except httpx2.TimeoutException as exc:
@@ -214,7 +207,8 @@ async def fetch_order_record(
 
 async def submit_delivery_verdict(
     order_id: str,
-    verdict: dict[str, object],
+    matches_request: bool,
+    note: str,
     control_url: str,
 ) -> None:
     encoded_order_id = quote(order_id, safe="")
@@ -222,7 +216,7 @@ async def submit_delivery_verdict(
         async with httpx2.AsyncClient(timeout=10.0) as client:
             response = await client.post(
                 f"{control_url.rstrip('/')}/orders/{encoded_order_id}/delivery-verdict",
-                json=verdict,
+                json={"matches_request": matches_request, "note": note[:500]},
             )
         response.raise_for_status()
     except httpx2.TimeoutException as exc:

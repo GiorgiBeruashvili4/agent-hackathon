@@ -20,7 +20,11 @@ and `http://localhost:8002`; Vite proxies these through `/agent-api` and
 `purchase_request_id`, and `order_id`, plus `decision` (`approve` or `reject`)
 and an optional `reason`. The client includes `X-Approval-Secret`, configured
 with `VITE_APPROVAL_SECRET` or defaulting locally to
-`dev-approval-secret-change-me`; Control's `APPROVAL_SECRET` must match.
+`dev-approval-secret-change-me`; Control's `CONTROL_APPROVAL_SECRET` must match.
 Approval decisions are sent as lowercase `approve` or `reject`.
 `ApprovalPanel` also accepts an `onApprovalDecision` callback to adapt to a
 future Control schema.
+
+Purchase requests require the UUID of a mandate already registered with Control.
+Enter that mandate ID in the chat panel; the agent does not create or sign
+mandates.
