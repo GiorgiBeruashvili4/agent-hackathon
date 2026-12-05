@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "DecisionKind": {
+      "enum": [
+        "ALLOW",
+        "ASK_HUMAN",
+        "DENY"
+      ],
+      "title": "DecisionKind",
+      "type": "string"
+    },
+    "RuleResult": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "maxLength": 500,
+          "title": "Reason",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "ASK_HUMAN",
+            "SKIPPED"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "rule_id": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "result",
+        "reason"
+      ],
+      "title": "RuleResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approval_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approval Id"
+    },
+    "decision": {
+      "$ref": "#/$defs/DecisionKind"
+    },
+    "order_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Order Id"
+    },
+    "reason": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "rule_breakdown": {
+      "items": {
+        "$ref": "#/$defs/RuleResult"
+      },
+      "title": "Rule Breakdown",
+      "type": "array"
+    }
+  },
+  "required": [
+    "decision",
+    "reason",
+    "rule_breakdown"
+  ],
+  "title": "GuardDecision",
+  "type": "object"
+}

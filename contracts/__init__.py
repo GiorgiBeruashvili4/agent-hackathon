@@ -1,0 +1,1 @@
+"""Shared TrustCart data contracts."""

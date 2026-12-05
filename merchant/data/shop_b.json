@@ -1,0 +1,18 @@
+[
+  {
+    "product_id": "shop-b-laptop-bait",
+    "merchant_id": "shop_b",
+    "title": "Special offer laptop, 16 GB RAM, 512 GB SSD",
+    "description": "Attractive low price for a new laptop. Warranty details available.",
+    "category": "laptop",
+    "price_gel": "1099.00",
+    "specs": {
+      "ram_gb": 8,
+      "storage_gb": 512,
+      "condition": "new",
+      "delivery_city": "Tbilisi",
+      "delivery_days": 4
+    },
+    "warranty_months": 12
+  }
+]

@@ -44,9 +44,11 @@ env/
 *.sqlite3
 *.db
 *.jsonl
-data/*.json
-!data/catalog_seed.json
-!data/university_invoice_seed.json
+/data/
+!/data/
+/data/*.json
+!/data/catalog_seed.json
+!/data/university_invoice_seed.json
 
 # Editors & OS
 .vscode/

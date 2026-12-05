@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "control_order_id": {
+      "format": "uuid",
+      "title": "Control Order Id",
+      "type": "string"
+    },
+    "event": {
+      "enum": [
+        "order.shipped",
+        "order.delivered"
+      ],
+      "title": "Event",
+      "type": "string"
+    },
+    "merchant_id": {
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "merchant_order_id": {
+      "title": "Merchant Order Id",
+      "type": "string"
+    },
+    "occurred_at": {
+      "format": "date-time",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "product_id": {
+      "title": "Product Id",
+      "type": "string"
+    },
+    "variant": {
+      "default": "correct",
+      "enum": [
+        "correct",
+        "wrong_model"
+      ],
+      "title": "Variant",
+      "type": "string"
+    }
+  },
+  "required": [
+    "event",
+    "merchant_order_id",
+    "control_order_id",
+    "merchant_id",
+    "product_id"
+  ],
+  "title": "MerchantWebhook",
+  "type": "object"
+}

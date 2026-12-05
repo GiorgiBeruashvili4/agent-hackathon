@@ -1,0 +1,68 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Category",
+      "type": "string"
+    },
+    "description": {
+      "maxLength": 10000,
+      "title": "Description",
+      "type": "string"
+    },
+    "merchant_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "price_gel": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Price Gel"
+    },
+    "product_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "specs": {
+      "additionalProperties": true,
+      "title": "Specs",
+      "type": "object"
+    },
+    "title": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "warranty_months": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Warranty Months",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "product_id",
+    "merchant_id",
+    "title",
+    "description",
+    "category",
+    "price_gel",
+    "specs"
+  ],
+  "title": "Product",
+  "type": "object"
+}

@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "merchant_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "payout_wallet": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Payout Wallet",
+      "type": "string"
+    },
+    "public_key": {
+      "minLength": 1,
+      "title": "Public Key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "merchant_id",
+    "public_key",
+    "payout_wallet"
+  ],
+  "title": "MerchantIdentity",
+  "type": "object"
+}

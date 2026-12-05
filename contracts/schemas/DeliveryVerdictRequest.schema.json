@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "matches_request": {
+      "title": "Matches Request",
+      "type": "boolean"
+    },
+    "note": {
+      "default": "",
+      "maxLength": 500,
+      "title": "Note",
+      "type": "string"
+    }
+  },
+  "required": [
+    "matches_request"
+  ],
+  "title": "DeliveryVerdictRequest",
+  "type": "object"
+}
