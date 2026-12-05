@@ -17,7 +17,7 @@ from jsonschema import (
 )
 from mcp import types as mcp_types
 from mcp.client.session import ClientSession
-from mcp.shared.exceptions import MCPError
+from mcp.shared.exceptions import McpError
 from pydantic import BaseModel, Field, ValidationError
 from sse_starlette.sse import EventSourceResponse
 
@@ -164,7 +164,7 @@ async def stream_agent_steps(
     except (
         MerchantToolError,
         httpx2.HTTPError,
-        MCPError,
+        McpError,
         ValueError,
         JsonSchemaSchemaError,
         TimeoutError,
@@ -395,7 +395,7 @@ async def _run_tool_loop(
                     except (
                         JsonSchemaValidationError,
                         httpx2.HTTPError,
-                        MCPError,
+                        McpError,
                         ValueError,
                     ):
                         logger.exception("Merchant tool invocation failed: %s", name)
@@ -578,7 +578,7 @@ async def _merchant_tool_response(
                                         "სხვა კანდიდატების შემოწმება გრძელდება.",
                                     )
                                     detail_result = {"error": "Product details unavailable."}
-                            except (httpx2.HTTPError, MCPError, ValueError):
+                            except (httpx2.HTTPError, McpError, ValueError):
                                 failed_merchant_calls.add(detail_signature)
                                 logger.exception("Merchant product detail lookup failed")
                                 _record_reasoning(
@@ -698,7 +698,7 @@ def _product_detail_arguments(
     product_id: str,
     merchant_id: str | None,
 ) -> dict[str, Any] | None:
-    properties = tool.input_schema.get("properties", {})
+    properties = tool.inputSchema.get("properties", {})
     values = {
         "product_id": product_id,
         "productid": product_id,
@@ -711,7 +711,7 @@ def _product_detail_arguments(
         for key in properties
         if key.casefold() in values and values[key.casefold()] is not None
     }
-    required = tool.input_schema.get("required", [])
+    required = tool.inputSchema.get("required", [])
     if any(key not in arguments for key in required):
         return None
     return arguments

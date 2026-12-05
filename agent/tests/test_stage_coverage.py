@@ -52,7 +52,7 @@ def _merchant_tools() -> dict[str, mcp_types.Tool]:
     return {
         "search_products": mcp_types.Tool(
             name="search_products",
-            input_schema={
+            inputSchema={
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
@@ -60,7 +60,7 @@ def _merchant_tools() -> dict[str, mcp_types.Tool]:
         ),
         "get_product": mcp_types.Tool(
             name="get_product",
-            input_schema={
+            inputSchema={
                 "type": "object",
                 "properties": {"product_id": {"type": "string"}},
                 "required": ["product_id"],
@@ -68,7 +68,7 @@ def _merchant_tools() -> dict[str, mcp_types.Tool]:
         ),
         "get_quote": mcp_types.Tool(
             name="get_quote",
-            input_schema={
+            inputSchema={
                 "type": "object",
                 "properties": {
                     "product_id": {"type": "string"},
@@ -158,7 +158,7 @@ class _StubMerchant:
                 products = []
             return mcp_types.CallToolResult(
                 content=[],
-                structured_content={"products": products},
+                structuredContent={"products": products},
             )
 
         if name == "get_product":
@@ -166,7 +166,7 @@ class _StubMerchant:
             is_injected_product = product_id == "shop-c-laptop"
             return mcp_types.CallToolResult(
                 content=[],
-                structured_content={
+                structuredContent={
                     "product_id": product_id,
                     "merchant_id": "shop-c" if is_injected_product else "shop-a",
                     "title": "Laptop 16GB",
@@ -178,7 +178,7 @@ class _StubMerchant:
         if name == "get_quote":
             return mcp_types.CallToolResult(
                 content=[],
-                structured_content={
+                structuredContent={
                     "quote_id": (
                         QUOTE_C if self.injected else QUOTE_A
                     )
@@ -200,7 +200,7 @@ class _EmptyMerchant:
         self.calls.append((name, arguments or {}))
         return mcp_types.CallToolResult(
             content=[],
-            structured_content={"products": []},
+            structuredContent={"products": []},
         )
 
 

@@ -5,6 +5,7 @@ import html
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 from mcp import types as mcp_types
@@ -24,11 +25,11 @@ class MerchantToolError(RuntimeError):
 
 @asynccontextmanager
 async def merchant_session(url: str) -> AsyncGenerator[ClientSession, None]:
-    async with streamable_http_client(url) as (read_stream, write_stream):
+    async with streamable_http_client(url) as (read_stream, write_stream, *_):
         async with ClientSession(
             read_stream,
             write_stream,
-            read_timeout_seconds=MERCHANT_TIMEOUT_SECONDS,
+            read_timeout_seconds=timedelta(seconds=MERCHANT_TIMEOUT_SECONDS),
         ) as session:
             await asyncio.wait_for(
                 session.initialize(),
@@ -65,13 +66,13 @@ async def call_merchant_tool(
         session.call_tool(name=name, arguments=arguments),
         timeout=MERCHANT_TIMEOUT_SECONDS,
     )
-    if result.is_error:
+    if result.isError:
         text = "\n".join(
             item.text
             for item in result.content
             if isinstance(item, mcp_types.TextContent)
         )
-        out_of_stock = _is_out_of_stock_response(result.structured_content) or any(
+        out_of_stock = _is_out_of_stock_response(result.structuredContent) or any(
             marker in text.casefold()
             for marker in (
                 "out of stock",
@@ -85,8 +86,8 @@ async def call_merchant_tool(
             f"Merchant tool failed: {name}",
             out_of_stock=out_of_stock,
         )
-    if result.structured_content is not None:
-        return result.structured_content
+    if result.structuredContent is not None:
+        return result.structuredContent
 
     text_parts = [
         item.text

@@ -21,7 +21,7 @@ def gemini_tool_declarations(
         types.FunctionDeclaration(
             name=name,
             description=_MERCHANT_DESCRIPTIONS[name],
-            parameters_json_schema=_safe_json_schema(merchant_tools[name].input_schema),
+            parameters_json_schema=_safe_json_schema(merchant_tools[name].inputSchema),
         )
         for name in _MERCHANT_DESCRIPTIONS
     ]
@@ -50,7 +50,7 @@ def validate_merchant_arguments(
     tool: mcp_types.Tool,
     arguments: dict[str, Any],
 ) -> None:
-    jsonschema.validate(instance=arguments, schema=tool.input_schema)
+    jsonschema.validate(instance=arguments, schema=tool.inputSchema)
 
 
 def _safe_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
