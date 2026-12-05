@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "merchant_id": {
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "minLength": 1,
+      "title": "Quote Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "product_id",
+    "merchant_id",
+    "quote_id"
+  ],
+  "title": "PurchaseRequest",
+  "type": "object"
+}

@@ -1,0 +1,139 @@
+import type {
+  ApprovalDecision,
+  ApprovalDecisionPayload,
+  ApprovalEvent,
+  SseEvent,
+} from "./types";
+
+const agentApiUrl = (
+  import.meta.env.VITE_AGENT_API_URL || "http://localhost:8000"
+).replace(/\/$/, "");
+const controlApiUrl = (
+  import.meta.env.VITE_CONTROL_API_URL || "http://localhost:8002"
+).replace(/\/$/, "");
+const approvalSecret =
+  import.meta.env.VITE_APPROVAL_SECRET || "dev-approval-secret-change-me";
+
+export async function streamPost(
+  url: string,
+  payload: unknown,
+  onEvent: (event: SseEvent) => void,
+): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    let message = `სერვერმა შეცდომა დააბრუნა (${response.status}).`;
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (isRecord(parsed) && typeof parsed.detail === "string") {
+        message = parsed.detail;
+      }
+    } catch {
+      if (body.trim()) message = body;
+    }
+    throw new Error(message);
+  }
+  if (!response.body) {
+    throw new Error("სერვერის ნაკადი მიუწვდომელია.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let eventName = "message";
+  let dataLines: string[] = [];
+
+  const dispatch = () => {
+    if (dataLines.length === 0) {
+      eventName = "message";
+      return;
+    }
+    const rawData = dataLines.join("\n");
+    let data: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(rawData);
+      data = isRecord(parsed) ? parsed : { value: parsed };
+    } catch {
+      data = { message: rawData };
+    }
+    onEvent({ event: eventName, data });
+    eventName = "message";
+    dataLines = [];
+  };
+
+  const processLine = (line: string) => {
+    const normalized = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (normalized === "") {
+      dispatch();
+      return;
+    }
+    if (normalized.startsWith(":")) return;
+    const separator = normalized.indexOf(":");
+    const field = separator < 0 ? normalized : normalized.slice(0, separator);
+    const value = separator < 0 ? "" : normalized.slice(separator + 1).replace(/^ /, "");
+    if (field === "event") eventName = value;
+    if (field === "data") dataLines.push(value);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    lines.forEach(processLine);
+    if (done) {
+      if (buffer) processLine(buffer);
+      dispatch();
+      return;
+    }
+  }
+}
+
+export async function submitApprovalDecision(
+  approval: ApprovalEvent,
+  decision: ApprovalDecision,
+  reason?: string,
+): Promise<void> {
+  const payload: ApprovalDecisionPayload = {
+    approval_id: approval.approval_id,
+    purchase_request_id: approval.request_id,
+    order_id: approval.order_id,
+    decision,
+  };
+  if (reason?.trim()) payload.reason = reason.trim();
+
+  const response = await fetch(controlEndpoint("/approvals"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Approval-Secret": approvalSecret,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`დამტკიცების მოთხოვნა ვერ გაიგზავნა (${response.status}).`);
+  }
+}
+
+export function agentEndpoint(path: string): string {
+  if (import.meta.env.DEV && agentApiUrl === "http://localhost:8000") {
+    return `/agent-api${path}`;
+  }
+  return `${agentApiUrl}${path}`;
+}
+
+function controlEndpoint(path: string): string {
+  if (import.meta.env.DEV && controlApiUrl === "http://localhost:8002") {
+    return `/control-api${path}`;
+  }
+  return `${controlApiUrl}${path}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

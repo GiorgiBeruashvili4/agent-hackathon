@@ -1,0 +1,352 @@
+from __future__ import annotations
+
+import unittest
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+from agent.control import (
+    ControlRequestError,
+    ControlPurchaseResult,
+    has_explicit_purchase_intent,
+    submit_purchase_request,
+)
+from agent.main import _handle_purchase_request
+from agent.requirements import Requirements
+from agent.comparison import candidate_from_records
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict[str, Any] | None = None) -> None:
+        self.payload = payload or {
+            "purchase_request_id": "pr-1",
+            "approval": {"id": "a-1", "status": "pending"},
+        }
+        self.content = b"response"
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self.payload
+
+
+class _FakeHTTPClient:
+    def __init__(self, response: _FakeResponse | None = None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.response = response or _FakeResponse()
+
+    async def __aenter__(self) -> _FakeHTTPClient:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    async def post(self, url: str, *, json: dict[str, str]) -> _FakeResponse:
+        self.calls.append((url, json))
+        return self.response
+
+
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_request_posts_only_identifiers_and_handles_approval(self) -> None:
+        client = _FakeHTTPClient()
+        with patch("agent.control.httpx2.AsyncClient", return_value=client):
+            result = await submit_purchase_request(
+                product_id="p-1",
+                merchant_id="m-1",
+                quote_id="q-1",
+                control_url="http://control.local/",
+            )
+
+        self.assertEqual(
+            client.calls,
+            [
+                (
+                    "http://control.local/purchase-requests",
+                    {
+                        "product_id": "p-1",
+                        "merchant_id": "m-1",
+                        "quote_id": "q-1",
+                    },
+                )
+            ],
+        )
+        self.assertEqual(result.status, "pending_approval")
+        self.assertEqual(result.request_id, "pr-1")
+        self.assertEqual(result.approval_id, "a-1")
+
+    def test_purchase_requires_explicit_user_intent(self) -> None:
+        self.assertTrue(has_explicit_purchase_intent("მინდა ამ ლეპტოპის შეძენა"))
+        self.assertTrue(has_explicit_purchase_intent("მინდა ლეპტოპის ყიდვა"))
+        self.assertTrue(has_explicit_purchase_intent("Buy this laptop"))
+        self.assertFalse(has_explicit_purchase_intent("Show me this laptop"))
+        self.assertFalse(has_explicit_purchase_intent("I don't want to buy this laptop"))
+        self.assertFalse(has_explicit_purchase_intent("არ მინდა ლეპტოპის შეძენა"))
+
+    async def test_purchase_is_rejected_without_a_compared_candidate(self) -> None:
+        result, submitted, blocked = await _handle_purchase_request(
+            arguments={
+                "product_id": "p-1",
+                "merchant_id": "m-1",
+                "quote_id": "q-1",
+            },
+            user_message="მინდა პროდუქტის შეძენა",
+            control_url="http://control.local",
+            quotes={"q-1": ("p-1", "m-1")},
+            candidates=[],
+            requirements=Requirements(
+                category="phone",
+                must_have=[],
+                nice_to_have=[],
+                budget_gel=None,
+                deliver_by=None,
+            ),
+            purchase_blocked=False,
+            reasoning_notes=[],
+        )
+
+        self.assertIn("error", result)
+        self.assertIsNone(submitted)
+        self.assertFalse(blocked)
+
+    async def test_out_of_stock_candidate_cannot_be_submitted(self) -> None:
+        candidate = candidate_from_records(
+            {
+                "product_id": "p-1",
+                "merchant_id": "m-1",
+                "title": "Phone",
+                "stock_status": "OUT_OF_STOCK",
+            }
+        )
+        with patch("agent.main.submit_purchase_request", new_callable=AsyncMock) as submit:
+            result, submitted, blocked = await _handle_purchase_request(
+                arguments={
+                    "product_id": "p-1",
+                    "merchant_id": "m-1",
+                    "quote_id": "q-1",
+                },
+                user_message="მინდა პროდუქტის შეძენა",
+                control_url="http://control.local",
+                quotes={"q-1": ("p-1", "m-1")},
+                candidates=[candidate],
+                requirements=Requirements(
+                    category="phone",
+                    must_have=[],
+                    nice_to_have=[],
+                    budget_gel=None,
+                    deliver_by=None,
+                ),
+                purchase_blocked=False,
+                reasoning_notes=[],
+            )
+
+        self.assertIn("error", result)
+        self.assertIsNone(submitted)
+        self.assertFalse(blocked)
+        submit.assert_not_awaited()
+
+    async def test_control_timeout_is_logged_and_not_retried(self) -> None:
+        candidate = candidate_from_records(
+            {
+                "product_id": "p-1",
+                "merchant_id": "m-1",
+                "title": "Phone",
+                "available": True,
+            }
+        )
+        notes: list[str] = []
+        with patch(
+            "agent.main.submit_purchase_request",
+            new_callable=AsyncMock,
+            side_effect=ControlRequestError("timeout", timed_out=True),
+        ) as submit:
+            result, submitted, blocked = await _handle_purchase_request(
+                arguments={
+                    "product_id": "p-1",
+                    "merchant_id": "m-1",
+                    "quote_id": "q-1",
+                },
+                user_message="მინდა პროდუქტის შეძენა",
+                control_url="http://control.local",
+                quotes={"q-1": ("p-1", "m-1")},
+                candidates=[candidate],
+                requirements=Requirements(
+                    category="phone",
+                    must_have=[],
+                    nice_to_have=[],
+                    budget_gel=None,
+                    deliver_by=None,
+                ),
+                purchase_blocked=False,
+                reasoning_notes=notes,
+            )
+
+        self.assertIn("error", result)
+        self.assertIsNone(submitted)
+        self.assertTrue(blocked)
+        self.assertIn("საბოლოო მდგომარეობა გაურკვეველია", " ".join(notes))
+        submit.assert_awaited_once()
+
+    async def test_deny_and_ask_human_are_final_for_the_turn(self) -> None:
+        candidate = candidate_from_records(
+            {
+                "product_id": "p-1",
+                "merchant_id": "m-1",
+                "title": "Phone",
+                "available": True,
+            }
+        )
+        requirements = Requirements(
+            category="phone",
+            must_have=[],
+            nice_to_have=[],
+            budget_gel=None,
+            deliver_by=None,
+        )
+        for status, expected_note in (
+            ("denied", "Guard-მა შესყიდვა უარყო"),
+            ("ask_human", "ადამიანის გადაწყვეტილება მოითხოვა"),
+        ):
+            with self.subTest(status=status):
+                notes: list[str] = []
+                with patch(
+                    "agent.main.submit_purchase_request",
+                    new_callable=AsyncMock,
+                    return_value=ControlPurchaseResult(status=status),
+                ) as submit:
+                    result, submitted, blocked = await _handle_purchase_request(
+                        arguments={
+                            "product_id": "p-1",
+                            "merchant_id": "m-1",
+                            "quote_id": "q-1",
+                        },
+                        user_message="მინდა პროდუქტის შეძენა",
+                        control_url="http://control.local",
+                        quotes={"q-1": ("p-1", "m-1")},
+                        candidates=[candidate],
+                        requirements=requirements,
+                        purchase_blocked=False,
+                        reasoning_notes=notes,
+                    )
+                    retry, retry_result, retry_blocked = await _handle_purchase_request(
+                        arguments={
+                            "product_id": "p-1",
+                            "merchant_id": "m-1",
+                            "quote_id": "q-1",
+                        },
+                        user_message="მინდა პროდუქტის შეძენა",
+                        control_url="http://control.local",
+                        quotes={"q-1": ("p-1", "m-1")},
+                        candidates=[candidate],
+                        requirements=requirements,
+                        purchase_blocked=blocked,
+                        reasoning_notes=notes,
+                    )
+
+                self.assertEqual(submitted["status"], status)
+                self.assertTrue(blocked)
+                self.assertIn(expected_note, " ".join(notes))
+                self.assertEqual(retry_result, None)
+                self.assertTrue(retry_blocked)
+                self.assertIn("error", retry)
+                submit.assert_awaited_once()
+
+    async def test_control_decision_values_are_normalized(self) -> None:
+        for field, decision, expected_status in (
+            ("decision", "DENY", "denied"),
+            ("status", "DENY", "denied"),
+            ("approval_status", "ASK_HUMAN", "ask_human"),
+        ):
+            with self.subTest(field=field, decision=decision):
+                response = _FakeResponse(
+                    {
+                        field: decision,
+                        "approval_required": True,
+                    }
+                )
+                client = _FakeHTTPClient(response=response)
+                with patch("agent.control.httpx2.AsyncClient", return_value=client):
+                    result = await submit_purchase_request(
+                        product_id="p-1",
+                        merchant_id="m-1",
+                        quote_id="q-1",
+                        control_url="http://control.local",
+                    )
+                self.assertEqual(result.status, expected_status)
+
+    async def test_nested_guard_decision_and_order_ids_are_parsed(self) -> None:
+        cases = (
+            (
+                {
+                    "decision": {"decision": "aSk_HuMaN"},
+                    "order": {"order_id": "order-human"},
+                },
+                "ask_human",
+                "order-human",
+                "order-human",
+            ),
+            (
+                {
+                    "decision": {"decision": "aLlOw"},
+                    "order": {"order_id": "order-allowed"},
+                    "approval_id": "approval-allowed",
+                },
+                "approved",
+                "order-allowed",
+                "approval-allowed",
+            ),
+            (
+                {
+                    "decision": "AlLoW",
+                    "order_id": "order-top-level",
+                    "approval_id": "approval-top-level",
+                },
+                "approved",
+                "order-top-level",
+                "approval-top-level",
+            ),
+            (
+                {
+                    "decision": {"decision": "dEnY"},
+                    "approval": {"approval_id": "approval-denied"},
+                },
+                "denied",
+                None,
+                "approval-denied",
+            ),
+        )
+        for payload, expected_status, expected_order_id, expected_approval_id in cases:
+            with self.subTest(payload=payload):
+                client = _FakeHTTPClient(response=_FakeResponse(payload))
+                with patch("agent.control.httpx2.AsyncClient", return_value=client):
+                    result = await submit_purchase_request(
+                        product_id="p-1",
+                        merchant_id="m-1",
+                        quote_id="q-1",
+                        control_url="http://control.local",
+                    )
+                self.assertEqual(result.status, expected_status)
+                self.assertEqual(result.order_id, expected_order_id)
+                self.assertEqual(result.approval_id, expected_approval_id)
+
+    async def test_order_and_approval_ids_can_be_nested_in_decision(self) -> None:
+        client = _FakeHTTPClient(
+            response=_FakeResponse(
+                {
+                    "decision": {
+                        "decision": "ALLOW",
+                        "order_id": "order-nested",
+                        "approval_id": "approval-nested",
+                    },
+                }
+            )
+        )
+        with patch("agent.control.httpx2.AsyncClient", return_value=client):
+            result = await submit_purchase_request(
+                product_id="p-1",
+                merchant_id="m-1",
+                quote_id="q-1",
+                control_url="http://control.local",
+            )
+        self.assertEqual(result.status, "approved")
+        self.assertEqual(result.order_id, "order-nested")
+        self.assertEqual(result.approval_id, "approval-nested")

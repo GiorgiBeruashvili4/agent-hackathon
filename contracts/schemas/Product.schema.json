@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "merchant_id": {
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "category": {
+      "minLength": 1,
+      "title": "Category",
+      "type": "string"
+    },
+    "price": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Price"
+    },
+    "currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    },
+    "in_stock": {
+      "title": "In Stock",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "product_id",
+    "merchant_id",
+    "name",
+    "description",
+    "category",
+    "price",
+    "currency",
+    "in_stock"
+  ],
+  "title": "Product",
+  "type": "object"
+}

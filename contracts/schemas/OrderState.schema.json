@@ -1,0 +1,11 @@
+{
+  "enum": [
+    "pending",
+    "confirmed",
+    "rejected",
+    "cancelled",
+    "fulfilled"
+  ],
+  "title": "OrderState",
+  "type": "string"
+}

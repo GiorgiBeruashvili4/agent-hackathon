@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "mandate_id": {
+      "minLength": 1,
+      "title": "Mandate Id",
+      "type": "string"
+    },
+    "buyer_id": {
+      "minLength": 1,
+      "title": "Buyer Id",
+      "type": "string"
+    },
+    "max_amount": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Max Amount"
+    },
+    "currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    },
+    "allowed_merchant_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Merchant Ids",
+      "type": "array"
+    },
+    "allowed_categories": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Categories",
+      "type": "array"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "mandate_id",
+    "buyer_id",
+    "max_amount",
+    "currency",
+    "expires_at"
+  ],
+  "title": "Mandate",
+  "type": "object"
+}

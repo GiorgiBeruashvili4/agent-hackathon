@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "OrderState": {
+      "enum": [
+        "pending",
+        "confirmed",
+        "rejected",
+        "cancelled",
+        "fulfilled"
+      ],
+      "title": "OrderState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "order_id": {
+      "title": "Order Id",
+      "type": "string"
+    },
+    "product_id": {
+      "minLength": 1,
+      "title": "Product Id",
+      "type": "string"
+    },
+    "merchant_id": {
+      "minLength": 1,
+      "title": "Merchant Id",
+      "type": "string"
+    },
+    "quote_id": {
+      "minLength": 1,
+      "title": "Quote Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/OrderState",
+      "default": "pending"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "product_id",
+    "merchant_id",
+    "quote_id"
+  ],
+  "title": "Order",
+  "type": "object"
+}
