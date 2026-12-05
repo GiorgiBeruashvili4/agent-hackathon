@@ -1,0 +1,274 @@
+import asyncio
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from payments import db
+from payments.solana_client import SolanaClient, SolanaRPCError
+
+
+logger = logging.getLogger(__name__)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+REGISTRY_PATH = PROJECT_ROOT / "registry.json"
+DB_PATH = db.DB_PATH
+DECIMALS_DEFAULT = 6
+
+
+class LockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: str = Field(min_length=1, max_length=128)
+    amount_gel: float = Field(gt=0, allow_inf_nan=False)
+
+
+class ReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: str = Field(min_length=1, max_length=128)
+    merchant_id: str = Field(min_length=1, max_length=128)
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: str = Field(min_length=1, max_length=128)
+
+
+class MemoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hash: str = Field(min_length=1, max_length=512)
+
+
+def require_internal_token(
+    x_internal_token: Annotated[str | None, Header()] = None,
+) -> None:
+    expected = os.getenv("INTERNAL_TOKEN", "change-me")
+    if x_internal_token is None or x_internal_token != expected:
+        raise HTTPException(status_code=401, detail="Invalid internal token")
+
+
+def read_registry() -> dict[str, Any]:
+    try:
+        return json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail="Payment registry is unavailable") from exc
+
+
+def amount_to_raw(amount_gel: float, decimals: int) -> int:
+    try:
+        amount = Decimal(str(amount_gel))
+        scale = Decimal(10) ** decimals
+        scaled = amount * scale
+    except (InvalidOperation, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid GEL amount") from exc
+    if scaled != scaled.to_integral_value() or scaled <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Amount must be positive and have at most {decimals} decimals",
+        )
+    raw_amount = int(scaled)
+    if raw_amount >= 2**64:
+        raise HTTPException(status_code=422, detail="Amount exceeds token limits")
+    return raw_amount
+
+
+def transaction_result(signature: str) -> dict[str, str]:
+    return {
+        "status": "ok",
+        "signature": signature,
+        "explorer_url": f"https://explorer.solana.com/tx/{signature}?cluster=devnet",
+    }
+
+
+async def execute_transfer(
+    application: FastAPI,
+    source_name: str,
+    destination: str,
+    amount_raw: int,
+    memo: str,
+) -> dict[str, str]:
+    registry = read_registry()
+    token_accounts = registry.get("token_accounts", {})
+    source = token_accounts.get(source_name)
+    mint = registry.get("tgel_mint")
+    if not source or not destination or not mint:
+        raise HTTPException(status_code=500, detail="Token account registry is incomplete")
+    try:
+        return await application.state.solana.transfer_checked(
+            source=source,
+            destination=destination,
+            mint=mint,
+            owner_name=source_name,
+            amount_raw=amount_raw,
+            decimals=int(registry.get("decimals", DECIMALS_DEFAULT)),
+            memo=memo,
+        )
+    except SolanaRPCError as exc:
+        logger.exception("Solana transfer failed for memo %s", memo)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db(DB_PATH)
+    app.state.solana = SolanaClient()
+    worker = asyncio.create_task(auto_refund_worker(app))
+    try:
+        yield
+    finally:
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="TrustCart Payments", lifespan=lifespan)
+internal_auth = [Depends(require_internal_token)]
+
+
+@app.post("/lock", dependencies=internal_auth)
+async def lock_funds(body: LockRequest, request: Request) -> dict[str, str]:
+    registry = read_registry()
+    decimals = int(registry.get("decimals", DECIMALS_DEFAULT))
+    amount_raw = amount_to_raw(body.amount_gel, decimals)
+
+    existing = db.get_payment(body.order_id, DB_PATH)
+    if existing is not None:
+        if existing["status"] in {"LOCKED", "RELEASING", "REFUNDING", "RELEASED", "REFUNDED"}:
+            if existing["amount_raw"] != amount_raw:
+                raise HTTPException(
+                    status_code=409, detail="Order was already locked for a different amount"
+                )
+            if existing["lock_signature"]:
+                return transaction_result(existing["lock_signature"])
+        raise HTTPException(status_code=409, detail="Order lock is already being processed")
+
+    if not db.create_payment(body.order_id, amount_raw, time.time(), DB_PATH):
+        raise HTTPException(status_code=409, detail="Order lock is already being processed")
+
+    destination = registry.get("token_accounts", {}).get("escrow")
+    try:
+        result = await execute_transfer(
+            request.app, "user", destination, amount_raw, f"lock:{body.order_id}"
+        )
+    except HTTPException:
+        raise
+    db.set_lock_signature(body.order_id, result["signature"], DB_PATH)
+    return result
+
+
+@app.post("/release", dependencies=internal_auth)
+async def release_funds(body: ReleaseRequest, request: Request) -> dict[str, str]:
+    payment = db.get_payment(body.order_id, DB_PATH)
+    if payment is None:
+        raise HTTPException(status_code=404, detail="Order is not locked")
+    if payment["status"] == "RELEASED" and payment["release_signature"]:
+        return transaction_result(payment["release_signature"])
+    if payment["status"] != "LOCKED":
+        raise HTTPException(status_code=409, detail="Order cannot be released")
+
+    registry = read_registry()
+    merchant = registry.get("merchants", {}).get(body.merchant_id)
+    destination = merchant.get("payout_token_account") if merchant else None
+    if not destination:
+        raise HTTPException(status_code=404, detail="Merchant is not registered")
+    if not db.claim_transition(body.order_id, "RELEASING", DB_PATH):
+        raise HTTPException(status_code=409, detail="Order transition already in progress")
+
+    try:
+        result = await execute_transfer(
+            request.app,
+            "escrow",
+            destination,
+            payment["amount_raw"],
+            f"release:{body.order_id}",
+        )
+    except HTTPException:
+        db.restore_locked(body.order_id, "RELEASING", DB_PATH)
+        raise
+    db.finish_transition(
+        body.order_id, "RELEASING", result["signature"], DB_PATH
+    )
+    return result
+
+
+@app.post("/refund", dependencies=internal_auth)
+async def refund_funds(body: RefundRequest, request: Request) -> dict[str, str]:
+    return await refund_order(body.order_id, request.app)
+
+
+async def refund_order(order_id: str, application: FastAPI) -> dict[str, str]:
+    payment = db.get_payment(order_id, DB_PATH)
+    if payment is None:
+        raise HTTPException(status_code=404, detail="Order is not locked")
+    if payment["status"] == "REFUNDED" and payment["refund_signature"]:
+        return transaction_result(payment["refund_signature"])
+    if payment["status"] != "LOCKED":
+        raise HTTPException(status_code=409, detail="Order cannot be refunded")
+    if not db.claim_transition(order_id, "REFUNDING", DB_PATH):
+        raise HTTPException(status_code=409, detail="Order transition already in progress")
+
+    registry = read_registry()
+    destination = registry.get("token_accounts", {}).get("user")
+    try:
+        result = await execute_transfer(
+            application,
+            "escrow",
+            destination,
+            payment["amount_raw"],
+            f"refund:{order_id}",
+        )
+    except HTTPException:
+        db.restore_locked(order_id, "REFUNDING", DB_PATH)
+        raise
+    db.finish_transition(order_id, "REFUNDING", result["signature"], DB_PATH)
+    return result
+
+
+@app.post("/memo", dependencies=internal_auth)
+async def write_audit_memo(body: MemoRequest, request: Request) -> dict[str, str]:
+    try:
+        return await request.app.state.solana.write_memo(f"audit:{body.hash}")
+    except SolanaRPCError as exc:
+        logger.exception("Solana audit memo transaction failed")
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/verify/{signature}")
+async def verify_transaction(signature: str, request: Request) -> dict[str, Any]:
+    try:
+        return await request.app.state.solana.verify_transaction(signature)
+    except SolanaRPCError as exc:
+        logger.exception("Solana transaction verification failed")
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+async def auto_refund_worker(application: FastAPI) -> None:
+    timeout_seconds = int(os.getenv("ESCROW_TIMEOUT_SEC", "120"))
+    while True:
+        cutoff = time.time() - timeout_seconds
+        for payment in db.list_expired_locks(cutoff, DB_PATH):
+            try:
+                await refund_order(payment["order_id"], application)
+            except HTTPException as exc:
+                logger.error(
+                    "Automatic refund failed for order %s: %s",
+                    payment["order_id"],
+                    exc.detail,
+                )
+            except Exception:
+                logger.exception(
+                    "Unexpected automatic refund failure for order %s",
+                    payment["order_id"],
+                )
+        await asyncio.sleep(15)

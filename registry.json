@@ -1,0 +1,38 @@
+{
+  "cluster": "devnet",
+  "tgel_mint": "CKZeTmKUdcpPqkKdUBA2ePBdg2os2x52HgetdqBCyicK",
+  "decimals": 6,
+  "wallets": {
+    "payer": "4LyfUThYZ67SxuUhBaEBpm44SqSambUduoKuLK7iNF8T",
+    "user": "CLCkpK4H6SQkriYhYA1KK6HBDVCwgHn1rDBqE9mMNgku",
+    "escrow": "65VH6KhkbpqzLkGiSkZkx1h5xzUeBBMtcTREKa6StVkk",
+    "merchant_a": "78fZANTepKkpHLiojZoyswttN7SgTSvsYcyDbDcnTxta",
+    "merchant_b": "2QLg34mUccjsokbdBWyPCAFHwCikVwzNDk92wQ96vn8o",
+    "merchant_c": "E9uxLQ4mzSQ8Xc6RM9fdve828U4fMyF9U2XomtdukLRg"
+  },
+  "token_accounts": {
+    "payer": "3ZXhQJ7Z7ioyz9tuR91RkA6Vq9eag5q41ZLWKJsydHSj",
+    "user": "H5nBC9zcJmyqUg8BQcsKMJ4p28PbSMV9DBxomyah2JAh",
+    "escrow": "5D9Hx3fz4KDDHTDExpAvXRQNR1Mi1AXnYUpkPqMHV8BB",
+    "merchant_a": "FepmqwxVNq5qR8xZ6oUppvGY2DVHU4SKqw6CRDG5v7NC",
+    "merchant_b": "HvVuZWK23WPmMnS82Fd7iPd3fSHzRm3jgw5vwdzs1CrC",
+    "merchant_c": "8JyQ4LCG32FBfjtFL3pGBgp6eqM46Zz2scchP5sfubdn"
+  },
+  "merchants": {
+    "shop_a": {
+      "name": "მაღაზია A (ოფიციალური)",
+      "payout_wallet": "78fZANTepKkpHLiojZoyswttN7SgTSvsYcyDbDcnTxta",
+      "payout_token_account": "FepmqwxVNq5qR8xZ6oUppvGY2DVHU4SKqw6CRDG5v7NC"
+    },
+    "shop_b": {
+      "name": "მაღაზია B (ფასდაკლება)",
+      "payout_wallet": "2QLg34mUccjsokbdBWyPCAFHwCikVwzNDk92wQ96vn8o",
+      "payout_token_account": "HvVuZWK23WPmMnS82Fd7iPd3fSHzRm3jgw5vwdzs1CrC"
+    },
+    "shop_c": {
+      "name": "მაღაზია C (სწრაფი)",
+      "payout_wallet": "E9uxLQ4mzSQ8Xc6RM9fdve828U4fMyF9U2XomtdukLRg",
+      "payout_token_account": "8JyQ4LCG32FBfjtFL3pGBgp6eqM46Zz2scchP5sfubdn"
+    }
+  }
+}
