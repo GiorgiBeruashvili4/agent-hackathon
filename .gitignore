@@ -4,9 +4,12 @@
 !.env.example
 *.pem
 *.key
+
+.keys
 *.key.json
 *wallet*.json
 *keypair*.json
+/payments/.keys/
 payments/.keys/
 
 # Python

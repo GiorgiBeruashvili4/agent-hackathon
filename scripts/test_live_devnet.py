@@ -1,8 +1,12 @@
 import os
 import sys
 import time
+from pathlib import Path
 
 import httpx
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def checked(response):
@@ -16,6 +20,7 @@ def print_transaction(label, result):
 
 
 def main():
+    load_dotenv(PROJECT_ROOT / ".env")
     with httpx.Client(
         base_url="http://127.0.0.1:8003",
         headers={"X-Internal-Token": os.getenv("INTERNAL_TOKEN", "change-me")},

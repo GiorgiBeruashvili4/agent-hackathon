@@ -74,8 +74,16 @@ async def submit_purchase_request(
             "Control purchase request timed out.",
             timed_out=True,
         ) from exc
+    except httpx2.HTTPStatusError as exc:
+        detail = _response_detail(exc.response)
+        message = f"Control returned HTTP {exc.response.status_code}"
+        if detail:
+            message = f"{message}: {detail}"
+        raise ControlRequestError(message) from exc
     except httpx2.HTTPError as exc:
-        raise ControlRequestError("Control purchase request failed.") from exc
+        raise ControlRequestError(
+            "Control purchase request failed because Control could not be reached."
+        ) from exc
 
     if not response.content:
         return ControlPurchaseResult()
@@ -165,6 +173,19 @@ async def submit_purchase_request(
 
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _response_detail(response: httpx2.Response) -> str | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    detail = payload.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        return None
+    return " ".join(detail.split())[:300]
 
 
 def _first_value(*values: Any) -> Any:

@@ -82,8 +82,15 @@ async def call_merchant_tool(
                 "მარაგში არ არის",
             )
         )
+        detail = " ".join(text.split())
+        error_prefix = f"Error executing tool {name}:"
+        if detail.startswith(error_prefix):
+            detail = detail[len(error_prefix):].strip()
+        message = f"Merchant tool failed: {name}"
+        if detail:
+            message = f"{message}: {detail[:240]}"
         raise MerchantToolError(
-            f"Merchant tool failed: {name}",
+            message,
             out_of_stock=out_of_stock,
         )
     if result.structuredContent is not None:

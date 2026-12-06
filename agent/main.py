@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ from jsonschema import (
 from mcp import types as mcp_types
 from mcp.client.session import ClientSession
 from mcp.shared.exceptions import McpError
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sse_starlette.sse import EventSourceResponse
 
 from agent.comparison import (
@@ -67,11 +68,21 @@ DEFAULT_CONTROL_URL = "http://127.0.0.1:8002"
 GENERATION_TEMPERATURE = 0.1
 MAX_TOOL_ROUNDS = 6
 MAX_TOOL_CALLS_PER_TURN = 15
+REQUIREMENTS_EXTRACTION_TIMEOUT_SECONDS = 30.0
 
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     mandate_id: UUID | None = None
+
+
+class PurchaseSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4000)
+    mandate_id: UUID
+    product_id: str = Field(min_length=1, max_length=200)
+    merchant_id: str = Field(min_length=1, max_length=200)
 
 
 class ToolCallBudget:
@@ -176,6 +187,240 @@ async def stream_agent_steps(
             yield event
 
 
+async def stream_selected_purchase(
+    request: PurchaseSelectionRequest,
+    client: genai.Client,
+    model: str,
+    merchant_url: str = DEFAULT_MERCHANT_MCP_URL,
+    control_url: str = DEFAULT_CONTROL_URL,
+) -> AsyncIterator[dict[str, str]]:
+    yield _event("step", step="accepted")
+    yield _event("step", step="normalizing_requirements")
+    try:
+        requirements = await asyncio.wait_for(
+            extract_requirements(request.message, client, model),
+            timeout=REQUIREMENTS_EXTRACTION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("Selected purchase requirements extraction timed out")
+        yield _event("error", message="მოთხოვნების შემოწმებას დრო ამოეწურა.")
+        yield _event("done")
+        return
+    except (errors.APIError, ValidationError, ValueError):
+        logger.exception("Selected purchase requirements extraction failed")
+        yield _event("error", message="მოთხოვნების შემოწმება ვერ მოხერხდა.")
+        yield _event("done")
+        return
+    yield _event("requirements", requirements=requirements.model_dump(mode="json"))
+
+    notes: list[str] = []
+    try:
+        async with merchant_session(merchant_url) as session:
+            merchant_tools = await discover_merchant_tools(session)
+            product_tool_args = _product_detail_arguments(
+                merchant_tools["get_product"],
+                request.product_id,
+                request.merchant_id,
+            )
+            if product_tool_args is None:
+                raise MerchantToolError(
+                    "The merchant product lookup does not accept the selected identifiers."
+                )
+
+            yield _event("step", step="tool_call", tool="get_product")
+            validate_merchant_arguments(
+                merchant_tools["get_product"],
+                product_tool_args,
+            )
+            try:
+                product_result = await call_merchant_tool(
+                    session,
+                    "get_product",
+                    product_tool_args,
+                )
+            except TimeoutError as exc:
+                raise MerchantToolError(
+                    "Merchant get_product lookup timed out."
+                ) from exc
+            yield _event("step", step="tool_result", tool="get_product")
+            if record_is_out_of_stock(product_result):
+                raise MerchantToolError(
+                    "The selected product is out of stock.",
+                    out_of_stock=True,
+                )
+
+            selected_product = next(
+                (
+                    candidate_from_records(record)
+                    for record in extract_product_records(product_result)
+                    if str(record.get("product_id", record.get("productId", record.get("id", ""))))
+                    == request.product_id
+                    and str(record.get("merchant_id", record.get("merchantId", "")))
+                    == request.merchant_id
+                ),
+                None,
+            )
+            if selected_product is None:
+                raise MerchantToolError(
+                    "Merchant product details did not match the selected product."
+                )
+
+            comparison = build_comparison_table(
+                [selected_product],
+                requirements,
+            )
+            yield _event(
+                "comparison_table",
+                comparison_table=[row.model_dump(mode="json") for row in comparison],
+            )
+            if (
+                selected_product.get("available") is False
+                or not comparison
+                or not all(row.outcome == "match" for row in comparison[0].must_have)
+            ):
+                note = (
+                    "არჩეული პროდუქტის მოთხოვნებთან შესაბამისობა ხელახლა ვერ "
+                    "დადასტურდა; Control-ს შესყიდვის მოთხოვნა არ გაეგზავნა."
+                )
+                _record_reasoning(notes, note)
+                yield _event("error", message=note)
+                for event in _final_events([selected_product], requirements, None, notes):
+                    if event["event"] != "comparison_table":
+                        yield event
+                return
+
+            quote_tool_args = _product_detail_arguments(
+                merchant_tools["get_quote"],
+                request.product_id,
+                request.merchant_id,
+            )
+            if quote_tool_args is None:
+                raise MerchantToolError(
+                    "The merchant quote lookup does not accept the selected identifiers."
+                )
+            yield _event("step", step="tool_call", tool="get_quote")
+            validate_merchant_arguments(merchant_tools["get_quote"], quote_tool_args)
+            try:
+                quote_result = await call_merchant_tool(
+                    session,
+                    "get_quote",
+                    quote_tool_args,
+                )
+            except TimeoutError as exc:
+                raise MerchantToolError(
+                    "Merchant get_quote lookup timed out."
+                ) from exc
+            yield _event("step", step="tool_result", tool="get_quote")
+            if record_is_out_of_stock(quote_result):
+                raise MerchantToolError(
+                    "The merchant quote reports the product as out of stock.",
+                    out_of_stock=True,
+                )
+            quote_id = find_value(quote_result, "quote_id", "quoteId")
+            if quote_id is None:
+                raise MerchantToolError("The merchant returned no quote identifier.")
+
+            yield _event("step", step="tool_call", tool="request_purchase")
+            purchase_attempt, purchase_result, _ = await _handle_purchase_request(
+                arguments={
+                    "product_id": request.product_id,
+                    "merchant_id": request.merchant_id,
+                    "quote_id": str(quote_id),
+                },
+                user_message=request.message,
+                control_url=control_url,
+                quotes={
+                    str(quote_id): (request.product_id, request.merchant_id),
+                },
+                candidates=[selected_product],
+                requirements=requirements,
+                purchase_blocked=False,
+                reasoning_notes=notes,
+                mandate_id=request.mandate_id,
+                user_selected=True,
+            )
+            if purchase_result is None:
+                error_message = purchase_attempt.get("error")
+                note = (
+                    str(error_message)
+                    if isinstance(error_message, str) and error_message.strip()
+                    else "Control-ში შესყიდვის მოთხოვნა ვერ იქნა მიღებული."
+                )
+                yield _event("error", message=note)
+            else:
+                yield _event(
+                    "approval",
+                    request_id=purchase_result.get("request_id"),
+                    approval_id=purchase_result.get("approval_id"),
+                    order_id=purchase_result.get("order_id"),
+                    status=purchase_result.get("status"),
+                    selected_product=selected_product,
+                )
+            yield _event("step", step="tool_result", tool="request_purchase")
+            for event in _final_events(
+                [selected_product],
+                requirements,
+                purchase_result,
+                notes,
+            ):
+                if event["event"] != "comparison_table":
+                    yield event
+    except MerchantToolError as exc:
+        logger.exception("Selected product purchase request failed")
+        note = str(exc)
+        _record_reasoning(notes, note)
+        yield _event("error", message=note)
+        yield _event("final", reasoning=note)
+    except TimeoutError:
+        logger.exception("Selected product or quote lookup timed out")
+        note = "Merchant-ის პროდუქტის ან შეთავაზების მოთხოვნას დრო ამოეწურა."
+        _record_reasoning(notes, note)
+        yield _event("error", message=note)
+        yield _event("final", reasoning=note)
+    except (
+        httpx2.HTTPError,
+        McpError,
+        JsonSchemaSchemaError,
+        JsonSchemaValidationError,
+        ValueError,
+    ) as exc:
+        logger.exception("Selected product purchase request failed")
+        note = (
+            f"არჩეული პროდუქტის ან შეთავაზების მოთხოვნა ვერ შესრულდა "
+            f"({type(exc).__name__})."
+        )
+        _record_reasoning(notes, note)
+        yield _event("error", message=note)
+        yield _event("final", reasoning=note)
+    except ExceptionGroup as exc:
+        logger.exception("Selected purchase MCP session failed")
+        cause = _single_exception_from_group(exc)
+        if isinstance(cause, MerchantToolError):
+            note = f"Merchant-ის შეცდომა: {cause}"
+        elif isinstance(cause, TimeoutError):
+            note = "Merchant-ის პროდუქტის ან შეთავაზების მოთხოვნას დრო ამოეწურა."
+        elif cause is None:
+            note = "Merchant-ის მოთხოვნა რამდენიმე შიდა შეცდომით დასრულდა."
+        else:
+            note = (
+                "არჩეული პროდუქტის მოთხოვნა ვერ შესრულდა "
+                f"({type(cause).__name__})."
+            )
+        _record_reasoning(notes, note)
+        yield _event("error", message=note)
+        yield _event("final", reasoning=note)
+    yield _event("done")
+
+
+def _single_exception_from_group(error: ExceptionGroup) -> BaseException | None:
+    current: BaseException = error
+    while isinstance(current, ExceptionGroup):
+        if len(current.exceptions) != 1:
+            return None
+        current = current.exceptions[0]
+    return current
+
+
 async def _run_tool_loop(
     message: str,
     requirements: Requirements,
@@ -259,6 +504,233 @@ async def _run_tool_loop(
             if part.function_call is not None and part.function_call.name
         ]
         if not function_calls:
+            if (
+                purchase_result is None
+                and not purchase_blocked
+                and has_explicit_purchase_intent(message)
+            ):
+                product_list = list(candidates.values())
+                comparisons = build_comparison_table(product_list, requirements)
+                eligible_candidates = [
+                    product
+                    for product, comparison in zip(
+                        product_list,
+                        comparisons,
+                        strict=True,
+                    )
+                    if product.get("available") is not False
+                    and all(row.outcome == "match" for row in comparison.must_have)
+                ]
+                if len(eligible_candidates) > 1:
+                    _record_reasoning(
+                        reasoning_notes,
+                        "მოთხოვნებს რამდენიმე პროდუქტი აკმაყოფილებს; "
+                        "შესყიდვამდე მომხმარებელმა კონკრეტული ვარიანტი უნდა აირჩიოს.",
+                    )
+                elif eligible_candidates and mandate_id is None:
+                    _record_reasoning(
+                        reasoning_notes,
+                        "შესაბამისი პროდუქტი მოიძებნა, თუმცა mandate_id არ არის "
+                        "მითითებული; შესყიდვის მოთხოვნა არ იგზავნება.",
+                    )
+                else:
+                    for product in eligible_candidates:
+                        product_id = product.get("product_id")
+                        merchant_id = product.get("merchant_id")
+                        if not product_id or not merchant_id:
+                            continue
+
+                        quote_id = next(
+                            (
+                                known_quote_id
+                                for known_quote_id, product_identity in quotes.items()
+                                if product_identity
+                                == (str(product_id), str(merchant_id))
+                            ),
+                            None,
+                        )
+                        if quote_id is None:
+                            quote_arguments = _product_detail_arguments(
+                                merchant_tools["get_quote"],
+                                str(product_id),
+                                str(merchant_id),
+                            )
+                            if quote_arguments is None:
+                                _record_reasoning(
+                                    reasoning_notes,
+                                    "შესაბამის პროდუქტზე შეთავაზება საჭირო "
+                                    "იდენტიფიკატორების გარეშე ვერ მოითხოვა.",
+                                )
+                                continue
+                            quote_signature = _merchant_call_signature(
+                                "get_quote",
+                                quote_arguments,
+                            )
+                            if quote_signature in failed_merchant_calls:
+                                _record_reasoning(
+                                    reasoning_notes,
+                                    "შესაბამისი პროდუქტის შეთავაზების წინა მოთხოვნა "
+                                    "ჩავარდა; განმეორებით აღარ სრულდება.",
+                                )
+                                continue
+                            if budget.limit - budget.calls < 2:
+                                note = (
+                                    f"ინსტრუმენტების დარჩენილი ლიმიტი საკმარისი არ არის "
+                                    f"შესათავაზებლად და შესყიდვის მოთხოვნისთვის "
+                                    f"(ლიმიტი: {budget.limit}); მოთხოვნა არ იგზავნება."
+                                )
+                                _record_reasoning(reasoning_notes, note)
+                                yield _event(
+                                    "step",
+                                    step="tool_budget_exhausted",
+                                    tool_calls=budget.calls,
+                                )
+                                break
+
+                            budget.reserve()
+                            yield _event(
+                                "step",
+                                step="tool_call",
+                                tool="get_quote",
+                            )
+                            try:
+                                validate_merchant_arguments(
+                                    merchant_tools["get_quote"],
+                                    quote_arguments,
+                                )
+                                raw_quote = await call_merchant_tool(
+                                    session,
+                                    "get_quote",
+                                    quote_arguments,
+                                )
+                            except TimeoutError:
+                                logger.warning("Fallback merchant quote lookup timed out")
+                                failed_merchant_calls.add(quote_signature)
+                                _record_reasoning(
+                                    reasoning_notes,
+                                    "შესაბამისი პროდუქტის შეთავაზების მიღება დროში "
+                                    "ვერ დასრულდა; შესყიდვის მოთხოვნა არ იგზავნება.",
+                                )
+                            except MerchantToolError as exc:
+                                logger.warning("Fallback merchant quote lookup failed")
+                                failed_merchant_calls.add(quote_signature)
+                                if exc.out_of_stock:
+                                    _mark_candidate_out_of_stock(
+                                        candidates,
+                                        product_id,
+                                        merchant_id,
+                                    )
+                                    _record_reasoning(
+                                        reasoning_notes,
+                                        "Merchant-მა შესაბამისი პროდუქტი მარაგში "
+                                        "არმყოფად დააბრუნა; ის აღარ შეირჩევა.",
+                                    )
+                                else:
+                                    _record_reasoning(
+                                        reasoning_notes,
+                                        "შესაბამისი პროდუქტის შეთავაზება ვერ "
+                                        "მოიძებნა; შესყიდვის მოთხოვნა არ იგზავნება.",
+                                    )
+                            except (
+                                JsonSchemaValidationError,
+                                httpx2.HTTPError,
+                                McpError,
+                                ValueError,
+                            ):
+                                logger.exception("Fallback merchant quote lookup failed")
+                                failed_merchant_calls.add(quote_signature)
+                                _record_reasoning(
+                                    reasoning_notes,
+                                    "შესაბამისი პროდუქტის შეთავაზების პასუხი ვერ "
+                                    "დამუშავდა; შესყიდვის მოთხოვნა არ იგზავნება.",
+                                )
+                            else:
+                                await _merchant_tool_response(
+                                    name="get_quote",
+                                    arguments=quote_arguments,
+                                    raw_result=raw_quote,
+                                    session=session,
+                                    merchant_tools=merchant_tools,
+                                    candidates=candidates,
+                                    quotes=quotes,
+                                    budget=budget,
+                                    reasoning_notes=reasoning_notes,
+                                    failed_merchant_calls=failed_merchant_calls,
+                                )
+                            yield _event(
+                                "step",
+                                step="tool_result",
+                                tool="get_quote",
+                            )
+                            quote_id = next(
+                                (
+                                    known_quote_id
+                                    for known_quote_id, product_identity in quotes.items()
+                                    if product_identity
+                                    == (str(product_id), str(merchant_id))
+                                ),
+                                None,
+                            )
+
+                        if (
+                            quote_id is None
+                            or product.get("available") is False
+                        ):
+                            continue
+                        if not budget.reserve():
+                            note = (
+                                f"ამ საუბარში ინსტრუმენტების ლიმიტი "
+                                f"({budget.limit}) ამოიწურა; შესყიდვის მოთხოვნა "
+                                "არ იგზავნება."
+                            )
+                            _record_reasoning(reasoning_notes, note)
+                            yield _event(
+                                "step",
+                                step="tool_budget_exhausted",
+                                tool_calls=budget.calls,
+                            )
+                            break
+
+                        yield _event(
+                            "step",
+                            step="tool_call",
+                            tool="request_purchase",
+                        )
+                        _, updated_purchase_result, purchase_blocked = (
+                            await _handle_purchase_request(
+                                arguments={
+                                    "product_id": str(product_id),
+                                    "merchant_id": str(merchant_id),
+                                    "quote_id": quote_id,
+                                },
+                                user_message=message,
+                                control_url=control_url,
+                                quotes=quotes,
+                                candidates=list(candidates.values()),
+                                requirements=requirements,
+                                purchase_blocked=purchase_blocked,
+                                reasoning_notes=reasoning_notes,
+                                mandate_id=mandate_id,
+                            )
+                        )
+                        if updated_purchase_result is not None:
+                            purchase_result = updated_purchase_result
+                            yield _event(
+                                "approval",
+                                request_id=purchase_result.get("request_id"),
+                                approval_id=purchase_result.get("approval_id"),
+                                order_id=purchase_result.get("order_id"),
+                                status=purchase_result.get("status"),
+                                selected_product=dict(product),
+                            )
+                        yield _event(
+                            "step",
+                            step="tool_result",
+                            tool="request_purchase",
+                        )
+                        if updated_purchase_result is not None or purchase_blocked:
+                            break
+
             for event in _final_events(
                 list(candidates.values()),
                 requirements,
@@ -298,19 +770,33 @@ async def _run_tool_loop(
             yield _event("step", step="tool_call", tool=name)
 
             if name == "request_purchase":
-                result, updated_purchase_result, purchase_blocked = (
-                    await _handle_purchase_request(
-                        arguments=arguments,
-                        user_message=message,
-                        control_url=control_url,
-                        quotes=quotes,
-                        candidates=list(candidates.values()),
-                        requirements=requirements,
-                        purchase_blocked=purchase_blocked,
-                        reasoning_notes=reasoning_notes,
-                        mandate_id=mandate_id,
-                    )
+                matching_candidates = _matching_candidates(
+                    list(candidates.values()),
+                    requirements,
                 )
+                if len(matching_candidates) > 1:
+                    note = (
+                        "მოთხოვნებს რამდენიმე პროდუქტი აკმაყოფილებს; "
+                        "მომხმარებლის კონკრეტული არჩევანის გარეშე შესყიდვა არ იგზავნება."
+                    )
+                    _record_reasoning(reasoning_notes, note)
+                    result = {"error": note}
+                    updated_purchase_result = None
+                    purchase_blocked = True
+                else:
+                    result, updated_purchase_result, purchase_blocked = (
+                        await _handle_purchase_request(
+                            arguments=arguments,
+                            user_message=message,
+                            control_url=control_url,
+                            quotes=quotes,
+                            candidates=list(candidates.values()),
+                            requirements=requirements,
+                            purchase_blocked=purchase_blocked,
+                            reasoning_notes=reasoning_notes,
+                            mandate_id=mandate_id,
+                        )
+                    )
                 if updated_purchase_result is not None:
                     purchase_result = updated_purchase_result
                     selected_product = next(
@@ -333,7 +819,28 @@ async def _run_tool_loop(
                         selected_product=selected_product,
                     )
             elif name in merchant_tools:
+                requested_arguments: dict[str, Any] | None = None
+                if name == "search_products":
+                    requested_arguments = arguments
+                    arguments = _category_search_arguments(
+                        merchant_tools[name],
+                        arguments,
+                        requirements,
+                    )
                 signature = _merchant_call_signature(name, arguments)
+                if (
+                    name == "search_products"
+                    and requested_arguments is not None
+                    and signature in failed_merchant_calls
+                    and requested_arguments != arguments
+                ):
+                    fallback_signature = _merchant_call_signature(
+                        name,
+                        requested_arguments,
+                    )
+                    if fallback_signature not in failed_merchant_calls:
+                        arguments = requested_arguments
+                        signature = fallback_signature
                 if (
                     name == "get_quote"
                     and _known_out_of_stock(
@@ -717,6 +1224,38 @@ def _product_detail_arguments(
     return arguments
 
 
+def _category_search_arguments(
+    tool: mcp_types.Tool,
+    arguments: dict[str, Any],
+    requirements: Requirements,
+) -> dict[str, Any]:
+    query_field = next(
+        (
+            field
+            for field in tool.inputSchema.get("properties", {})
+            if field.casefold() == "query"
+        ),
+        None,
+    )
+    category = requirements.category.strip()
+    if query_field is None or not category:
+        return arguments
+    return {**arguments, query_field: category}
+
+
+def _matching_candidates(
+    candidates: list[dict[str, Any]],
+    requirements: Requirements,
+) -> list[dict[str, Any]]:
+    comparisons = build_comparison_table(candidates, requirements)
+    return [
+        candidate
+        for candidate, comparison in zip(candidates, comparisons, strict=True)
+        if candidate.get("available") is not False
+        and all(row.outcome == "match" for row in comparison.must_have)
+    ]
+
+
 def _store_candidate(
     candidates: dict[tuple[str, str, str], dict[str, Any]],
     candidate: dict[str, Any],
@@ -745,6 +1284,7 @@ async def _handle_purchase_request(
     purchase_blocked: bool,
     reasoning_notes: list[str],
     mandate_id: UUID | None = None,
+    user_selected: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
     if purchase_blocked:
         note = (
@@ -753,7 +1293,7 @@ async def _handle_purchase_request(
         )
         _record_reasoning(reasoning_notes, note)
         return {"error": "A purchase decision was already made for this turn."}, None, True
-    if not has_explicit_purchase_intent(user_message):
+    if not user_selected and not has_explicit_purchase_intent(user_message):
         note = "მომხმარებელს შესყიდვა პირდაპირ არ მოუთხოვია; მოთხოვნა არ იგზავნება."
         _record_reasoning(reasoning_notes, note)
         return {"error": "The user has not explicitly requested a purchase."}, None, True
@@ -807,14 +1347,18 @@ async def _handle_purchase_request(
         if exc.timed_out:
             note = (
                 "Control-ის პასუხი დროში ვერ მივიღეთ; მოთხოვნის საბოლოო მდგომარეობა "
-                "გაურკვეველია და თავიდან აღარ იგზავნება."
+                "გაურკვეველია. გადაამოწმე Control-ში მოთხოვნა, სანამ თავიდან გაგზავნი. "
+                f"{exc}"
             )
         else:
-            note = "Control-მა მოთხოვნა ვერ დაამუშავა; თავიდან გაგზავნა არ ხდება."
+            note = f"Control-ის შეცდომა: {exc}"
         _record_reasoning(reasoning_notes, note)
-        return {"error": "Control could not accept the purchase request."}, None, True
+        return {"error": note}, None, True
 
-    safe_result = result.model_dump(mode="json")
+    safe_result = {
+        **result.model_dump(mode="json"),
+        "product_id": purchase.product_id,
+    }
     status_notes = {
         "denied": "Control-ის Guard-მა შესყიდვა უარყო; გადაწყვეტილების გვერდის ავლა არ ხდება.",
         "ask_human": "Control-მა ადამიანის გადაწყვეტილება მოითხოვა; შესყიდვა შეჩერებულია.",
@@ -1012,6 +1556,43 @@ async def chat(request: ChatRequest) -> EventSourceResponse:
                 merchant_url,
                 control_url,
                 request.mandate_id,
+            ):
+                yield event
+        finally:
+            await client.aio.aclose()
+
+    return EventSourceResponse(events())
+
+
+@app.post("/purchase-selection")
+async def purchase_selection(
+    request: PurchaseSelectionRequest,
+) -> EventSourceResponse:
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY is required to submit a selected product.",
+        )
+
+    model = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
+    merchant_url = os.getenv("MERCHANT_MCP_URL", DEFAULT_MERCHANT_MCP_URL)
+    control_url = os.getenv("CONTROL_URL", DEFAULT_CONTROL_URL)
+    logger.info(
+        "Accepted user-selected product %s from merchant %s",
+        request.product_id,
+        request.merchant_id,
+    )
+
+    async def events() -> AsyncIterator[dict[str, str]]:
+        client = genai.Client(api_key=api_key)
+        try:
+            async for event in stream_selected_purchase(
+                request,
+                client,
+                model,
+                merchant_url,
+                control_url,
             ):
                 yield event
         finally:

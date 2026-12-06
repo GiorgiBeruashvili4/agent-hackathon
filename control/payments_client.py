@@ -32,7 +32,7 @@ class PaymentsClient:
             ("replace_", "replace-", "your_", "your-", "placeholder")
         ):
             raise PaymentsClientError("Payments shared secret is not configured.")
-        return {"X-Control-Secret": secret}
+        return {"X-Internal-Token": secret}
 
     async def lock(self, request: PaymentLockRequest) -> PaymentLockResponse:
         try:
@@ -43,11 +43,20 @@ class PaymentsClient:
             ) as client:
                 response = await client.post(
                     "/lock",
-                    json=request.model_dump(mode="json"),
+                    json={
+                        "order_id": str(request.order_id),
+                        "amount_gel": float(request.amount_gel),
+                    },
                     headers=self._headers(),
                 )
                 response.raise_for_status()
-            return PaymentLockResponse.model_validate(response.json())
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise PaymentsClientError("Payments returned an invalid escrow response.")
+            escrow_ref = payload.get("escrow_ref") or payload.get("signature")
+            if not isinstance(escrow_ref, str) or not escrow_ref:
+                raise PaymentsClientError("Payments returned no escrow transaction signature.")
+            return PaymentLockResponse(escrow_ref=escrow_ref)
         except (httpx.HTTPError, ValidationError, ValueError):
             raise PaymentsClientError("Payments escrow lock request failed.") from None
 
@@ -60,7 +69,7 @@ class PaymentsClient:
             ) as client:
                 response = await client.post(
                     "/memo",
-                    json=request.model_dump(mode="json"),
+                    json={"hash": request.entry_hash},
                     headers=self._headers(),
                 )
                 response.raise_for_status()
