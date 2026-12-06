@@ -329,6 +329,15 @@ class PaymentLockRequest(ContractModel):
 
 class PaymentLockResponse(ContractModel):
     escrow_ref: str = Field(min_length=1, max_length=256)
+    status: Literal["ok"] = "ok"
+    signature: str | None = None
+    explorer_url: str | None = None
+
+
+class PaymentTransactionResponse(ContractModel):
+    status: Literal["ok"]
+    signature: str = Field(min_length=1)
+    explorer_url: str = Field(min_length=1)
 
 
 class PaymentMemoRequest(ContractModel):

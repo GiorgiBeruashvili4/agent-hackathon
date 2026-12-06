@@ -22,6 +22,7 @@ from contracts.models import (
     PaymentLockRequest,
     PaymentLockResponse,
     PaymentMemoRequest,
+    PaymentTransactionResponse,
     Product,
     PurchaseResponse,
     PurchaseRequest,
@@ -49,6 +50,7 @@ SCHEMAS = (
     PaymentLockRequest,
     PaymentLockResponse,
     PaymentMemoRequest,
+    PaymentTransactionResponse,
 )
 
 
