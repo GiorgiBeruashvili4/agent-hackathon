@@ -20,6 +20,7 @@ export interface ProductComparison {
   product_id: string | null;
   merchant_id: string | null;
   title: string;
+  price_gel?: string | number | null;
   available: boolean | null;
   must_have: RequirementComparison[];
 }

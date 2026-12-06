@@ -1,14 +1,14 @@
 {
   "shop_a": {
-    "public_key": "rIXIaj726G/tsqGSXDZeuAVly+W/ociKi8bE+i3KkOc=",
+    "public_key": "f3g7RqXmERdxX4urGojhENYcGXk0RT6JTEveaRoBQnI=",
     "payout_wallet": "11111111111111111111111111111111"
   },
   "shop_b": {
-    "public_key": "chlMmU8EV2ZSHhU5/uIm2QAE9Wv6r3Hl3v+5nBfNFkU=",
+    "public_key": "JY/jm95IHa7RfORzF4xloDzc61pZtAB0mQdQ4wOL914=",
     "payout_wallet": "11111111111111111111111111111111"
   },
   "shop_c": {
-    "public_key": "frVy83wQB2iLbRPXi6q9QM1+E0pSLpA78l/Ds//DKW8=",
+    "public_key": "EaNeZqUlinbXWxA5IQNDnbfi/OWeW6TGM+QQQG2QTac=",
     "payout_wallet": "11111111111111111111111111111111"
   }
 }

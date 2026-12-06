@@ -114,7 +114,8 @@ export default function DeliveryCheckForm({
       <div className="mb-4">
         <h2 className="text-lg font-bold text-slate-900">მიწოდების დადასტურება</h2>
         <p className="mt-1 text-sm leading-6 text-slate-500">
-          მიუთითე შეკვეთის ნომერი და შეადარე მიღებული ნივთი თავდაპირველ მოთხოვნას.
+          გამოიყენე Control-ის purchase response-ში დაბრუნებული order_id და
+          შეადარე მიღებული ნივთი თავდაპირველ მოთხოვნას. mandate_id შეკვეთის ID არ არის.
         </p>
       </div>
 

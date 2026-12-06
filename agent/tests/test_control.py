@@ -7,6 +7,8 @@ from typing import Any
 from uuid import UUID
 from unittest.mock import AsyncMock, patch
 
+import httpx2
+
 from contracts.models import (
     DecisionKind,
     GuardDecision,
@@ -134,6 +136,28 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "approved")
         self.assertEqual(result.order_id, str(order_id))
         self.assertEqual(result.approval_id, str(order_id))
+
+    async def test_purchase_http_error_preserves_control_detail(self) -> None:
+        request = httpx2.Request(
+            "POST",
+            "http://control.local/purchase-requests",
+        )
+        response = httpx2.Response(
+            404,
+            json={"detail": "Mandate not found."},
+            request=request,
+        )
+        client = _FakeHTTPClient(response=response)  # type: ignore[arg-type]
+
+        with patch("agent.control.httpx2.AsyncClient", return_value=client):
+            with self.assertRaises(ControlRequestError) as raised:
+                await submit_purchase_request(
+                    purchase=_purchase_request(),
+                    control_url="http://control.local",
+                )
+
+        self.assertIn("HTTP 404", str(raised.exception))
+        self.assertIn("Mandate not found.", str(raised.exception))
 
     def test_purchase_requires_explicit_user_intent(self) -> None:
         self.assertTrue(has_explicit_purchase_intent("მინდა ამ ლეპტოპის შეძენა"))

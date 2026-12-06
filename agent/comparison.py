@@ -55,6 +55,7 @@ class ProductComparison(BaseModel):
     product_id: str | None
     merchant_id: str | None
     title: str
+    price_gel: str | int | float | None = None
     available: bool | None
     must_have: list[RequirementComparison]
 
@@ -93,6 +94,7 @@ def candidate_from_records(
         "product_id": str(product_id) if product_id is not None else None,
         "merchant_id": str(merchant_id) if merchant_id is not None else None,
         "title": str(title) if title is not None else "",
+        "price_gel": _price_value(_first(merged, "price_gel", "price")),
         "available": available,
         "specs": _normalize_specs(specs, merged),
     }
@@ -117,6 +119,7 @@ def build_comparison_table(
                 product_id=candidate.get("product_id"),
                 merchant_id=candidate.get("merchant_id"),
                 title=str(candidate.get("title", "")),
+                price_gel=candidate.get("price_gel"),
                 available=candidate.get("available"),
                 must_have=requirement_rows,
             )
@@ -135,7 +138,18 @@ def build_agent_reply(
         if candidate.available is not False
         and all(row.outcome == "match" for row in candidate.must_have)
     ]
-    selected = eligible[0] if eligible else None
+    selected = None
+    if purchase_request:
+        selected = next(
+            (
+                candidate
+                for candidate in eligible
+                if candidate.product_id == purchase_request.get("product_id")
+            ),
+            None,
+        )
+    elif len(eligible) == 1:
+        selected = eligible[0]
     if purchase_request:
         status = purchase_request.get("status")
         status_text = {
@@ -155,6 +169,11 @@ def build_agent_reply(
         reasoning = (
             f"სავალდებულო მოთხოვნები მითითებული არ არის; შესადარებლად ხელმისაწვდომია "
             f"„{selected.title}“."
+        )
+    elif len(eligible) > 1:
+        reasoning = (
+            f"მოთხოვნებს {len(eligible)} პროდუქტი აკმაყოფილებს; "
+            "აირჩიე სასურველი ვარიანტი შესყიდვის მოთხოვნამდე."
         )
     elif comparisons and all(candidate.available is False for candidate in comparisons):
         reasoning = "მოძიებული ყველა პროდუქტი მარაგში აღარ არის."
@@ -233,6 +252,14 @@ def _first(source: dict[str, Any], *names: str) -> Any:
         value = source.get(name)
         if value is not None:
             return value
+    return None
+
+
+def _price_value(value: Any) -> str | int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (str, int, float)):
+        return value
     return None
 
 

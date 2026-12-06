@@ -18,11 +18,13 @@ export async function streamPost(
   url: string,
   payload: unknown,
   onEvent: (event: SseEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(payload),
+    signal,
   });
 
   if (!response.ok) {
@@ -80,17 +82,21 @@ export async function streamPost(
     if (field === "data") dataLines.push(value);
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    lines.forEach(processLine);
-    if (done) {
-      if (buffer) processLine(buffer);
-      dispatch();
-      return;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      lines.forEach(processLine);
+      if (done) {
+        if (buffer) processLine(buffer);
+        dispatch();
+        return;
+      }
     }
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -127,7 +133,7 @@ export function agentEndpoint(path: string): string {
   return `${agentApiUrl}${path}`;
 }
 
-function controlEndpoint(path: string): string {
+export function controlEndpoint(path: string): string {
   if (import.meta.env.DEV && controlApiUrl === "http://localhost:8002") {
     return `/control-api${path}`;
   }

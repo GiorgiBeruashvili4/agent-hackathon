@@ -14,6 +14,45 @@
 - შიდა გადახდის ოპერაციებს (`lock`, `release`, `refund`, `memo`) სჭირდება `X-Internal-Token`. გამოიყენეთ გარემოს ცვლადი და შეცვალეთ დეფოლტური `change-me` მნიშვნელობა.
 - სხვა სერვისები გადახდებს `payments` API-ით ითხოვენ; მათ Solana გასაღებები არ სჭირდებათ.
 
+### Live Solana Devnet escrow
+
+`payments`-ის რეალური გზა არ აბრუნებს mock ხელმოწერას: `lock` ხელმოწერილ
+SPL-token ტრანზაქციას აგზავნის `SOLANA_RPC_URL`-ზე და პასუხს მხოლოდ Devnet-ზე
+დადასტურების შემდეგ აბრუნებს. `mock-signature` მხოლოდ სატესტო RPC stub-ებში
+გამოიყენება. tGEL სატესტო ტოკენია და არა რეალური GEL.
+
+- Payments-ს სჭირდება `payments/.keys/payer.json` და `payments/.keys/user.json`
+  (Escrow-ის გატანის/დაბრუნების ოპერაციებისთვის ასევე `escrow.json`). ეს უნდა
+  იყოს 64-byte Solana keypair JSON-ები, რომელთა public key-ებიც ემთხვევა
+  `registry.json`-ის შესაბამის wallet მისამართებს. `payer` იხდის network fee-ს;
+  `user` ხელს აწერს lock-ს, `escrow` კი release/refund-ს.
+- `payer`-ს Devnet-ზე მინიმუმ `0.1 SOL` სჭირდება საწყისი mint/ATA setup-ისთვის;
+  setup სკრიპტი ამ თანხას ამოწმებს. lock-ისთვის `user`-ის token account-ში
+  საკმარისი tGEL უნდა იყოს.
+- `scripts/run_devnet_setup.py` ქმნის keypair-ებს, token account-ებს და საჭიროებისას
+  tGEL mint/მომხმარებლის ბალანსს; ის ცვლის `registry.json`-ს და Devnet-ზე
+  ტრანზაქციებს აგზავნის. არსებულ mint-თან შესაბამისი private key-ები უნდა
+  აღდგეს უსაფრთხო backup-იდან. სკრიპტი ახლა უარს ამბობს დაკარგული/არამომთხვევი
+  payer/user/escrow keypair-ების ჩუმად ჩანაცვლებაზე.
+- `payments` სერვისის გაშვებისას `.env`-ის ჩატვირთვა აუცილებელია, რათა
+  `SOLANA_RPC_URL` და `INTERNAL_TOKEN` პროცესამდე მივიდეს:
+
+  ```powershell
+  .\.venv\Scripts\python.exe -m uvicorn payments.main:app --host 127.0.0.1 --port 8003 --env-file .env
+  ```
+
+- `INTERNAL_TOKEN`-ის მნიშვნელობა Control-სა და Payments-ში ერთნაირი უნდა იყოს.
+  `scripts/test_live_devnet.py` რეალურად აგზავნის lock/release/refund ტრანზაქციებს;
+  გაუშვით მხოლოდ მაშინ, როცა განზრახ Devnet ტრანზაქციების შესრულება გსურთ.
+
+Control-ის შეკვეთა SQLite-ში ინახება `TRUSTCART_DB_PATH`-ით განსაზღვრულ ფაილში
+(ნაგულისხმევად `data/trustcart.db`). Control-ის purchase response-ში
+`order.order_id` არის შეკვეთის ID; `mandate_id` სხვა იდენტიფიკატორია და
+`GET /orders/{order_id}`-ისთვის არ გამოდგება. `ASK_HUMAN` შეკვეთა order store-ში
+ინახება ადამიანურ გადაწყვეტილებამდე. `DENY`-ს, რომელიც mandate/merchant-ის
+ადრეულ შემოწმებაზე წყდება, შეიძლება order ჩანაწერი საერთოდ არ ჰქონდეს.
+Delivery verdict მიიღება მხოლოდ `DELIVERED` მდგომარეობაში მყოფ შეკვეთაზე.
+
 ## შეცდომები და საიმედოობა
 
 | სცენარი | ქცევა |

@@ -45,19 +45,27 @@ def test_call_merchant_tool_reads_camel_case_result_fields() -> None:
     assert asyncio.run(run()) == {"product_id": "p-1"}
 
 
-def test_call_merchant_tool_raises_for_is_error_response() -> None:
+def test_call_merchant_tool_preserves_bounded_is_error_detail() -> None:
     async def run() -> None:
         result = mcp_types.CallToolResult(
-            content=[mcp_types.TextContent(type="text", text="Merchant failed.")],
+            content=[
+                mcp_types.TextContent(
+                    type="text",
+                    text="Error executing tool get_quote: Merchant signing key is not configured.",
+                )
+            ],
             isError=True,
         )
         await call_merchant_tool(
             _FakeToolSession(result),  # type: ignore[arg-type]
-            "get_product",
+            "get_quote",
             {"product_id": "p-1"},
         )
 
-    with pytest.raises(MerchantToolError, match="Merchant tool failed"):
+    with pytest.raises(
+        MerchantToolError,
+        match="Merchant tool failed: get_quote: Merchant signing key is not configured.",
+    ):
         asyncio.run(run())
 
 

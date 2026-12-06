@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import pytest
 from nacl.signing import SigningKey
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
 
 from contracts.models import (
     ApprovalDecision,
@@ -23,6 +23,7 @@ from contracts.models import (
     GuardDecision,
     Mandate,
     MerchantIdentity,
+    MerchantWebhook,
     PaymentLockResponse,
     MustHaveCondition,
     Product,
@@ -708,6 +709,146 @@ def test_get_order_includes_mandate_requirements_and_product(tmp_path, monkeypat
     assert body["product"]["product_id"] == product.product_id
 
 
+def test_order_persists_through_approval_delivery_verdict_and_audit(
+    tmp_path, monkeypatch
+):
+    merchant_key = SigningKey.generate()
+    user_key = SigningKey.generate()
+    mandate = make_mandate(user_key)
+    product = make_product()
+    quote = make_quote(
+        merchant_key,
+        price="150.00",
+        product_id=product.product_id,
+    )
+    request = make_request(mandate, quote)
+    db_path = tmp_path / "persistent-order.db"
+    store = ControlStore(db_path)
+    store.initialize()
+    store.store_mandate(mandate)
+    response, created = store.reserve_purchase(
+        request=request,
+        mandate=mandate,
+        quote=quote,
+        product=product,
+        evaluate=lambda _: GuardDecision(
+            decision=DecisionKind.ASK_HUMAN,
+            reason="Human review required.",
+            rule_breakdown=[],
+        ),
+    )
+    assert created and response.order is not None
+    order_id = response.order.order_id
+    store.transition(order_id, OrderState.AWAITING_HUMAN)
+
+    def merchant_handler(http_request: Request) -> Response:
+        if http_request.method == "GET":
+            return Response(200, json=product.model_dump(mode="json"))
+        payload = json.loads(http_request.content)
+        return Response(
+            201,
+            json={
+                "merchant_order_id": "merchant-order-persisted",
+                "control_order_id": payload["control_order_id"],
+                "merchant_id": payload["merchant_id"],
+                "product_id": payload["product_id"],
+                "quote_id": payload["quote_id"],
+                "status": "created",
+            },
+        )
+
+    class PaymentsStub:
+        async def lock(self, lock_request):
+            assert lock_request.order_id == order_id
+            return PaymentLockResponse(escrow_ref="confirmed-devnet-signature")
+
+        async def memo(self, memo_request):
+            return True
+
+    registry_path = (
+        Path(__file__).parents[1] / "merchant" / "data" / "registry.json"
+    )
+    config = ControlConfig(
+        db_path=db_path,
+        registry_path=registry_path,
+        merchant_base_url="http://merchant.test",
+        payments_base_url="http://payments.test",
+        payments_secret="unused-test-secret",
+        webhook_secret="unused-test-webhook",
+        approval_secret="approval-test-secret",
+        audit_memo_every=100,
+    )
+    service = ControlService(
+        config,
+        store=store,
+        http_transport=MockTransport(merchant_handler),
+        payments_client=PaymentsStub(),
+    )
+    import control.app as control_app
+
+    monkeypatch.setattr(control_app, "service", service)
+
+    async def exercise_routes():
+        async with AsyncClient(
+            transport=ASGITransport(app=control_app.app),
+            base_url="http://control.test",
+        ) as client:
+            approval = await client.post(
+                "/approvals",
+                json={
+                    "approval_id": str(order_id),
+                    "purchase_request_id": str(request.request_id),
+                    "order_id": str(order_id),
+                    "decision": "approve",
+                },
+                headers={"X-Approval-Secret": "approval-test-secret"},
+            )
+            assert approval.status_code == 200
+
+            # Reload from SQLite as a restarted Control process would.
+            service.store = ControlStore(db_path)
+            service.store.initialize()
+            order = await client.get(f"/orders/{order_id}")
+
+            for event_name in ("order.shipped", "order.delivered"):
+                await service.merchant_webhook(
+                    MerchantWebhook(
+                        event=event_name,
+                        merchant_order_id="merchant-order-persisted",
+                        control_order_id=order_id,
+                        merchant_id="shop_a",
+                        product_id=product.product_id,
+                    )
+                )
+
+            verdict = await client.post(
+                f"/orders/{order_id}/delivery-verdict",
+                json={"matches_request": True, "note": "Delivery verified."},
+            )
+            final_order = await client.get(f"/orders/{order_id}")
+            audit = await client.get("/audit")
+            return approval, order, verdict, final_order, audit
+
+    approval, order, verdict, final_order, audit = asyncio.run(exercise_routes())
+
+    assert approval.json()["order_id"] == str(order_id)
+    assert order.status_code == 200
+    assert order.json()["state"] == OrderState.MERCHANT_ORDER_CREATED.value
+    assert order.json()["escrow_ref"] == "confirmed-devnet-signature"
+    assert order.json()["requirements"]["category"] == mandate.category
+    assert order.json()["product"]["product_id"] == product.product_id
+    assert verdict.status_code == 200
+    assert final_order.status_code == 200
+    assert final_order.json()["state"] == OrderState.DELIVERY_VERIFIED.value
+    assert audit.status_code == 200
+    assert audit.json()["verification"]["valid"] is True
+    assert any(
+        event["event_type"] == "order.delivery_verdict"
+        and event["payload"]["order_id"] == str(order_id)
+        for event in audit.json()["events"]
+    )
+
+
 def test_generate_merchant_keys_updates_env_and_registry(tmp_path, capsys):
     registry_path = tmp_path / "registry.json"
     env_path = tmp_path / ".env"
@@ -775,6 +916,23 @@ def test_generate_merchant_keys_restores_env_if_registry_commit_fails(
 
     assert registry_path.read_bytes() == registry_original
     assert env_path.read_bytes() == env_original
+
+
+def test_devnet_setup_refuses_to_replace_missing_registered_keypair(
+    tmp_path, monkeypatch
+):
+    from scripts import run_devnet_setup
+
+    keys_dir = tmp_path / "payments" / ".keys"
+    monkeypatch.setattr(run_devnet_setup, "KEYS_DIR", keys_dir)
+
+    with pytest.raises(RuntimeError, match="restore the matching secret file"):
+        run_devnet_setup.load_or_create_keypair(
+            "payer",
+            registered_public_key="registered-payer-public-key",
+        )
+
+    assert not keys_dir.exists()
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10"])

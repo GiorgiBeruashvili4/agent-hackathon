@@ -42,7 +42,17 @@ load_env_file()
 RPC_URL = os.getenv("SOLANA_RPC_URL", "https://api.devnet.solana.com")
 KEYS_DIR = PROJECT_ROOT / "payments" / ".keys"
 REGISTRY_PATH = PROJECT_ROOT / "registry.json"
-WALLET_NAMES = ("payer", "user", "escrow", "merchant_a", "merchant_b", "merchant_c")
+MERCHANT_REGISTRY_PATH = Path(
+    os.getenv("MERCHANT_REGISTRY_PATH", "merchant/data/registry.json")
+)
+if not MERCHANT_REGISTRY_PATH.is_absolute():
+    MERCHANT_REGISTRY_PATH = PROJECT_ROOT / MERCHANT_REGISTRY_PATH
+WALLET_NAMES = ("payer", "user", "escrow")
+MERCHANT_WALLETS = {
+    "shop_a": "merchant_a",
+    "shop_b": "merchant_b",
+    "shop_c": "merchant_c",
+}
 DECIMALS = 6
 INITIAL_USER_TGEL = 10_000
 LAMPORTS_PER_SOL = 1_000_000_000
@@ -151,19 +161,63 @@ def save_keypair(name, keypair):
     key_path.write_text(json.dumps(list(bytes(keypair))), encoding="utf-8")
 
 
-def load_or_create_keypair(name):
-    KEYS_DIR.mkdir(parents=True, exist_ok=True)
+def load_or_create_keypair(name, registered_public_key=None):
     key_path = KEYS_DIR / f"{name}.json"
     if key_path.exists():
         secret = json.loads(key_path.read_text(encoding="utf-8"))
         if not isinstance(secret, list) or len(secret) != 64:
             raise ValueError(f"Invalid 64-byte secret key in {key_path}")
-        return Keypair.from_bytes(bytes(secret))
-
-    keypair = Keypair()
-    save_keypair(name, keypair)
-    print(f"[+] Created keypair for {name}: {keypair.pubkey()}")
+        keypair = Keypair.from_bytes(bytes(secret))
+    else:
+        if registered_public_key is not None:
+            raise RuntimeError(
+                f"Missing {name} keypair for registered wallet "
+                f"{registered_public_key}; restore the matching secret file."
+            )
+        keypair = Keypair()
+        save_keypair(name, keypair)
+        print(f"[+] Created keypair for {name}: {keypair.pubkey()}")
+    if (
+        registered_public_key is not None
+        and str(keypair.pubkey()) != registered_public_key
+    ):
+        raise RuntimeError(
+            f"{name} keypair does not match registry wallet "
+            f"{registered_public_key}; refusing to submit Devnet transactions."
+        )
     return keypair
+
+
+def read_registry(path, label):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Could not read {label}: {path}") from exc
+    if not isinstance(value, dict):
+        raise RuntimeError(f"{label} must contain a JSON object: {path}")
+    return value
+
+
+def load_merchant_payout_wallets():
+    registry = read_registry(MERCHANT_REGISTRY_PATH, "Merchant registry")
+    payouts = {}
+    for merchant_id in MERCHANT_WALLETS:
+        identity = registry.get(merchant_id)
+        address = identity.get("payout_wallet") if isinstance(identity, dict) else None
+        if not isinstance(address, str) or not address:
+            raise RuntimeError(
+                f"Merchant registry has no payout_wallet for {merchant_id}."
+            )
+        try:
+            Pubkey.from_string(address)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Merchant registry payout_wallet for {merchant_id} is invalid."
+            ) from exc
+        payouts[merchant_id] = address
+    return payouts
 
 
 def check_payer_balance(rpc, payer):
@@ -276,14 +330,28 @@ def mint_to(rpc, payer, mint, destination, amount):
 
 def main():
     print(f"Connecting to Solana Devnet: {RPC_URL}")
+    registry = read_registry(REGISTRY_PATH, "Payments registry")
+    registered_wallets = registry.get("wallets", {})
+    if not isinstance(registered_wallets, dict):
+        raise RuntimeError("Payments registry wallets must be a JSON object.")
+    if registry.get("tgel_mint"):
+        missing_wallets = [
+            name for name in WALLET_NAMES if not registered_wallets.get(name)
+        ]
+        if missing_wallets:
+            raise RuntimeError(
+                "Existing tGEL registry is missing wallet addresses for "
+                f"{', '.join(missing_wallets)}; refusing to reuse its mint."
+            )
+    wallets = {
+        name: load_or_create_keypair(name, registered_wallets.get(name))
+        for name in WALLET_NAMES
+    }
+    merchant_payouts = load_merchant_payout_wallets()
+
     with httpx.Client(timeout=30) as client:
         rpc = SolanaRPC(client)
-        wallets = {name: load_or_create_keypair(name) for name in WALLET_NAMES}
         check_payer_balance(rpc, wallets["payer"])
-
-        registry = {}
-        if REGISTRY_PATH.exists():
-            registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
 
         minting_signature = None
         if registry.get("tgel_mint"):
@@ -314,6 +382,11 @@ def main():
             token_accounts[name] = str(
                 ensure_token_account(rpc, wallets["payer"], keypair.pubkey(), mint)
             )
+        for merchant_id, wallet_name in MERCHANT_WALLETS.items():
+            payout_owner = Pubkey.from_string(merchant_payouts[merchant_id])
+            token_accounts[wallet_name] = str(
+                ensure_token_account(rpc, wallets["payer"], payout_owner, mint)
+            )
 
         user_ata = Pubkey.from_string(token_accounts["user"])
         current_amount = token_balance(rpc, user_ata)
@@ -335,22 +408,26 @@ def main():
             "decimals": DECIMALS,
             "wallets": {
                 name: str(keypair.pubkey()) for name, keypair in wallets.items()
+            }
+            | {
+                wallet_name: merchant_payouts[merchant_id]
+                for merchant_id, wallet_name in MERCHANT_WALLETS.items()
             },
             "token_accounts": token_accounts,
             "merchants": {
                 "shop_a": {
                     "name": "მაღაზია A (ოფიციალური)",
-                    "payout_wallet": str(wallets["merchant_a"].pubkey()),
+                    "payout_wallet": merchant_payouts["shop_a"],
                     "payout_token_account": token_accounts["merchant_a"],
                 },
                 "shop_b": {
                     "name": "მაღაზია B (ფასდაკლება)",
-                    "payout_wallet": str(wallets["merchant_b"].pubkey()),
+                    "payout_wallet": merchant_payouts["shop_b"],
                     "payout_token_account": token_accounts["merchant_b"],
                 },
                 "shop_c": {
                     "name": "მაღაზია C (სწრაფი)",
-                    "payout_wallet": str(wallets["merchant_c"].pubkey()),
+                    "payout_wallet": merchant_payouts["shop_c"],
                     "payout_token_account": token_accounts["merchant_c"],
                 },
             },

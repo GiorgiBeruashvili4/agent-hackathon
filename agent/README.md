@@ -23,6 +23,22 @@ Control are normalized and emitted in the `approval` SSE event.
 Purchase requests use the shared `PurchaseRequest` contract and require the UUID
 of a mandate already registered with Control; the agent does not create or sign
 mandates. No price or wallet data is sent in the request.
+
+Before running a browser demo scenario, register its local demo mandates from
+the repository root:
+
+```powershell
+python -m agent.seed_demo_mandates
+```
+
+The helper registers the three mandate IDs used by the web presets, with a
+3,000 GEL laptop budget, a 16 GB RAM minimum, Tbilisi delivery, and the demo
+merchant allowlist. It generates and verifies ephemeral Ed25519 credentials
+for Control registration without writing private keys to disk. Re-running it
+skips mandates already recorded as accepted in Control's audit log. Use
+`python -m agent.seed_demo_mandates --dry-run` to validate the payloads without
+calling Control.
+
 Requirement extraction normalizes common Georgian and transliterated product
 terms before Gemini structured output. It sends only the user's prompt to the
 extractor; merchant tool responses are not part of that input.
@@ -59,8 +75,11 @@ Remove-Item Env:\RUN_LIVE_GEMINI
 The response body is an SSE stream; clients can read each `event:` and its
 JSON-encoded `data:` payload. Merchant MCP calls have a 10-second timeout, and
 the agent limits each turn to 15 tool calls, including automatic product-detail
-lookups. The stream reports timeout, stock, and purchase decisions in Georgian
-reasoning; out-of-stock products are excluded from selection and purchase.
+lookups and any fallback quote/purchase calls. For an explicit purchase request,
+the agent submits a request for the first verified matching candidate if Gemini
+finishes without requesting it; a registered mandate and matching quote are
+still required. The stream reports timeout, stock, and purchase decisions in
+Georgian reasoning; out-of-stock products are excluded from selection and purchase.
 Control `DENY` and `ASK_HUMAN` decisions stop further purchase submissions for
 the turn, while the agent may continue gathering product information.
 
