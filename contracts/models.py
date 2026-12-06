@@ -171,6 +171,7 @@ class Order(ContractModel):
     price_gel: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     state: OrderState
     guard_decision: GuardDecision
+    deliver_by: AwareDatetime | None = None
     merchant_order_id: str | None = None
     escrow_ref: str | None = None
     lock_signature: str | None = None
@@ -345,6 +346,7 @@ class PaymentLockRequest(ContractModel):
     amount_gel: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     currency: Literal["GEL"] = "GEL"
     payout_wallet: str = Field(min_length=1, max_length=128)
+    refund_at: AwareDatetime | None = None
 
 
 class PaymentLockResponse(ContractModel):

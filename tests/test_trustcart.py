@@ -29,6 +29,7 @@ from contracts.models import (
     PaymentLockResponse,
     PaymentLockRequest,
     PaymentMemoRequest,
+    PaymentRefundEvent,
     PaymentRefundResponse,
     PaymentTransactionResponse,
     MustHaveCondition,
@@ -48,6 +49,11 @@ from control.guard import evaluate_guard
 from control.injection import scan_product_text
 from control.payments_client import PaymentsClient, PaymentsClientError
 from control.service import ControlService, ControlServiceError
+from agent.seed_demo_mandates import (
+    DEMO_POLICY_DENIAL_BUDGET_GEL,
+    DEMO_POLICY_DENIAL_MANDATE_ID,
+    build_demo_mandate,
+)
 from merchant.config import MerchantConfig
 from merchant.service import MerchantService
 from scripts import generate_merchant_keys as merchant_keygen
@@ -277,6 +283,33 @@ def test_guard_rule_4_checks_remaining_budget(identity):
         remaining=Decimal("49.99"),
     )
 
+    assert result.decision == DecisionKind.DENY
+    assert result.rule_breakdown[-1].rule_id == "4_remaining_budget"
+
+
+def test_budget_denial_demo_mandate_triggers_guard_denial(identity):
+    merchant_key, merchant_identity = identity
+    mandate = build_demo_mandate(DEMO_POLICY_DENIAL_MANDATE_ID)
+    product = make_product().model_copy(
+        update={"price_gel": Decimal("1450.00")}
+    )
+    quote = make_quote(
+        merchant_key,
+        price="1450.00",
+        product_id=product.product_id,
+    )
+
+    result = evaluate(
+        user_key=SigningKey.generate(),
+        merchant_key=merchant_key,
+        identity=merchant_identity,
+        mandate=mandate,
+        product=product,
+        quote=quote,
+        remaining=mandate.budget_gel,
+    )
+
+    assert mandate.budget_gel == DEMO_POLICY_DENIAL_BUDGET_GEL
     assert result.decision == DecisionKind.DENY
     assert result.rule_breakdown[-1].rule_id == "4_remaining_budget"
 
@@ -1170,6 +1203,7 @@ async def _allowed_purchase_flow(
             nonlocal lock_calls
             lock_calls += 1
             assert request.amount_gel == Decimal("50.00")
+            assert request.refund_at == mandate.deliver_by
             return PaymentLockResponse(escrow_ref="sandbox-escrow-1")
 
         async def memo(self, request):
@@ -1228,6 +1262,7 @@ async def _allowed_purchase_flow(
     assert response.order is not None
     assert response.order.state == OrderState.MERCHANT_ORDER_CREATED
     assert response.order.escrow_ref == "sandbox-escrow-1"
+    assert response.order.deliver_by == mandate.deliver_by
     assert response.order.merchant_order_id
     assert response.decision.order_id == response.order.order_id
     assert response.decision.approval_id is None
@@ -1264,10 +1299,107 @@ async def _allowed_purchase_flow(
             ]
             assert final_order.refund_signature == "confirmed-refund-signature"
             assert final_order.refund_reason
+            assert store.remaining_budget(mandate) == mandate.budget_gel
             assert any(
                 event.event_type == "payment.refunded"
                 for event in store.audit_events(100)
             )
+    assert store.verify_chain()["valid"] is True
+
+
+@pytest.mark.parametrize(
+    "payment_state",
+    [
+        OrderState.APPROVED,
+        OrderState.PAYMENT_FAILED,
+        OrderState.MERCHANT_ORDER_CREATED,
+    ],
+)
+def test_refund_reconciliation_recovers_ambiguous_locks_and_releases_budget(
+    tmp_path, identity, payment_state
+):
+    merchant_key, merchant_identity = identity
+    user_key = SigningKey.generate()
+    mandate = make_mandate(user_key, budget="2000.00")
+    product = make_product()
+    quote = make_quote(merchant_key, product_id=product.product_id)
+    request = make_request(mandate, quote)
+    db_path = tmp_path / "refund-reconciliation.db"
+    store = ControlStore(db_path)
+    store.initialize()
+    response, created = store.reserve_purchase(
+        request=request,
+        mandate=mandate,
+        quote=quote,
+        product=product,
+        evaluate=lambda _: GuardDecision(
+            decision=DecisionKind.ALLOW,
+            reason="Mandate rules passed.",
+            rule_breakdown=[],
+        ),
+    )
+    assert created and response.order is not None
+    order_id = response.order.order_id
+    store.transition(order_id, OrderState.APPROVED)
+    if payment_state == OrderState.PAYMENT_FAILED:
+        store.transition(order_id, OrderState.PAYMENT_FAILED)
+    elif payment_state == OrderState.MERCHANT_ORDER_CREATED:
+        store.transition(order_id, OrderState.PAYMENT_LOCKED)
+        store.transition(order_id, OrderState.MERCHANT_ORDER_CREATED)
+
+    expected_remaining = (
+        mandate.budget_gel - quote.price_gel
+        if payment_state != OrderState.PAYMENT_FAILED
+        else mandate.budget_gel
+    )
+    assert store.remaining_budget(mandate) == expected_remaining
+
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                merchant_identity.merchant_id: {
+                    "public_key": merchant_identity.public_key,
+                    "payout_wallet": merchant_identity.payout_wallet,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = ControlConfig(
+        db_path=db_path,
+        registry_path=registry_path,
+        merchant_base_url="http://merchant.test",
+        payments_base_url="http://payments.test",
+        payments_secret="configured-test-secret",
+        webhook_secret="configured-test-webhook",
+        approval_secret="configured-test-approval-secret",
+        audit_memo_every=100,
+    )
+    service = ControlService(config, store=store)
+    now = datetime.now(UTC)
+    updated = asyncio.run(
+        service.reconcile_refund(
+            PaymentRefundEvent(
+                order_id=order_id,
+                signature="deadline-refund-signature",
+                explorer_url="https://example.invalid/deadline-refund",
+                reason="delivery_deadline",
+                refunded_at=now,
+            )
+        )
+    )
+
+    assert updated.state == OrderState.REFUNDED
+    assert updated.refund_signature == "deadline-refund-signature"
+    assert updated.refund_reason == "delivery_deadline"
+    assert store.remaining_budget(mandate) == mandate.budget_gel
+    refund_event = next(
+        event
+        for event in store.audit_events(100)
+        if event.event_type == "payment.refunded"
+    )
+    assert refund_event.payload["reason"] == "delivery_deadline"
     assert store.verify_chain()["valid"] is True
 
 
@@ -1319,6 +1451,7 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
     )
     order_id = uuid4()
     event_id = uuid4()
+    refund_at = datetime.now(UTC) + timedelta(days=1)
 
     async def send_requests():
         lock = await payments.lock(
@@ -1326,6 +1459,7 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
                 order_id=order_id,
                 amount_gel=Decimal("10.00"),
                 payout_wallet="registered-wallet",
+                refund_at=refund_at,
             )
         )
         release = await payments.release_payment(order_id, "shop_a")
@@ -1359,6 +1493,11 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
         request.headers["X-Internal-Token"] == "shared-test-secret"
         for request in requests
     )
+    assert json.loads(requests[0].content) == {
+        "order_id": str(order_id),
+        "amount_gel": 10.0,
+        "refund_at": refund_at.isoformat(),
+    }
     assert json.loads(requests[1].content) == {
         "order_id": str(order_id),
         "merchant_id": "shop_a",

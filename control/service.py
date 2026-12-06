@@ -264,6 +264,7 @@ class ControlService:
                     order_id=order.order_id,
                     amount_gel=order.price_gel,
                     payout_wallet=identity.payout_wallet,
+                    refund_at=order.deliver_by,
                 )
             )
         except PaymentsClientError:
@@ -284,6 +285,7 @@ class ControlService:
                 "escrow_ref": lock.escrow_ref,
                 "lock_signature": lock.signature or lock.escrow_ref,
                 "lock_explorer_url": lock.explorer_url,
+                "deliver_by": order.deliver_by,
             },
         )
         request = CreateMerchantOrder(
@@ -521,6 +523,8 @@ class ControlService:
                 raise ValueError("Order was reconciled with a different refund.")
             return order
         eligible_states = {
+            OrderState.APPROVED,
+            OrderState.PAYMENT_FAILED,
             OrderState.PAYMENT_LOCKED,
             OrderState.MERCHANT_ORDER_FAILED,
             OrderState.MERCHANT_ORDER_CREATED,

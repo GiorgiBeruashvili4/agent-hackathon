@@ -43,12 +43,15 @@ class PaymentsClient:
                 timeout=5.0,
                 transport=self.http_transport,
             ) as client:
+                payload = {
+                    "order_id": str(request.order_id),
+                    "amount_gel": float(request.amount_gel),
+                }
+                if request.refund_at is not None:
+                    payload["refund_at"] = request.refund_at.isoformat()
                 response = await client.post(
                     "/lock",
-                    json={
-                        "order_id": str(request.order_id),
-                        "amount_gel": float(request.amount_gel),
-                    },
+                    json=payload,
                     headers=self._headers(),
                 )
                 response.raise_for_status()

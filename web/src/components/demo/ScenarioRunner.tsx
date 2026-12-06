@@ -29,11 +29,11 @@ const SCENARIOS: ScenarioPreset[] = [
     mandateId: "11111111-1111-4111-8111-111111111111",
   },
   {
-    id: "mismatch",
-    label: "Mismatch (99999 GEL)",
+    id: "budget-denial",
+    label: "Budget Denial (50 GEL mandate cap)",
     message:
       "მინდა შევიძინო ლეპტოპი მინიმუმ 16GB RAM-ით, მაქსიმალური ბიუჯეტი 99999 GEL, თბილისში.",
-    mandateId: "22222222-2222-4222-8222-222222222222",
+    mandateId: "22222222-2222-4222-8222-222222222223",
   },
   {
     id: "injection",

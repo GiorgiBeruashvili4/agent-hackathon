@@ -1,6 +1,7 @@
 import asyncio
 import json
 import base64
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -222,6 +223,43 @@ def test_lock_rejects_different_amount_for_existing_order(client: Any) -> None:
     )
 
     assert first.status_code == 200
+    assert response.status_code == 409
+    assert client.rpc.sent_transactions == 1
+
+
+def test_lock_rejects_different_delivery_deadline_for_existing_order(
+    client: Any,
+) -> None:
+    first_deadline = datetime.now(UTC) + timedelta(days=1)
+    second_deadline = first_deadline + timedelta(days=1)
+    first = client.post(
+        "/lock",
+        json={
+            "order_id": "deadline-conflict",
+            "amount_gel": 2,
+            "refund_at": first_deadline.isoformat(),
+        },
+    )
+    retry = client.post(
+        "/lock",
+        json={
+            "order_id": "deadline-conflict",
+            "amount_gel": 2,
+            "refund_at": first_deadline.isoformat(),
+        },
+    )
+    response = client.post(
+        "/lock",
+        json={
+            "order_id": "deadline-conflict",
+            "amount_gel": 2,
+            "refund_at": second_deadline.isoformat(),
+        },
+    )
+
+    assert first.status_code == 200
+    assert retry.status_code == 200
+    assert retry.json()["signature"] == first.json()["signature"]
     assert response.status_code == 409
     assert client.rpc.sent_transactions == 1
 
@@ -550,6 +588,45 @@ def test_auto_refund_worker_refunds_expired_locked_orders(
     assert refund_instruction["accounts"][0] == client.registry["token_accounts"]["escrow"]
     assert refund_instruction["accounts"][2] == client.registry["token_accounts"]["user"]
     assert transaction_memos(client, 1) == [f"refund:{order_id}"]
+
+
+def test_auto_refund_worker_refunds_after_delivery_deadline(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order_id = "delivery-deadline"
+    deadline = datetime.now(UTC) - timedelta(seconds=1)
+    response = client.post(
+        "/lock",
+        json={
+            "order_id": order_id,
+            "amount_gel": 2,
+            "refund_at": deadline.isoformat(),
+        },
+    )
+    assert response.status_code == 200
+    monkeypatch.setenv("ESCROW_TIMEOUT_SEC", "999999")
+
+    original_sleep = asyncio.sleep
+
+    async def skip_control_notification() -> None:
+        return None
+
+    monkeypatch.setattr(main, "notify_control_of_refunds", skip_control_notification)
+
+    async def stop_after_one_iteration(delay: float) -> None:
+        if delay == 15:
+            raise asyncio.CancelledError
+        await original_sleep(0)
+
+    monkeypatch.setattr(main.asyncio, "sleep", stop_after_one_iteration)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main.auto_refund_worker(client.app))
+
+    payment = main.db.get_payment(order_id, main.DB_PATH)
+    assert payment is not None
+    assert payment["status"] == "REFUNDED"
+    assert payment["refund_reason"] == "delivery_deadline"
+    assert payment["refund_signature"]
 
 
 def test_refund_outbox_notifies_control_and_marks_success(client: Any, monkeypatch):

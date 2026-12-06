@@ -14,7 +14,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from payments import db
 from payments.solana_client import SolanaClient, SolanaRPCError
@@ -35,6 +35,7 @@ class LockRequest(BaseModel):
     amount_gel: float = Field(gt=0, allow_inf_nan=False)
     currency: Literal["GEL"] = "GEL"
     payout_wallet: str | None = None
+    refund_at: AwareDatetime | None = None
 
 
 class ReleaseRequest(BaseModel):
@@ -231,19 +232,37 @@ async def lock_funds(body: LockRequest, request: Request) -> dict[str, str]:
     registry = read_registry()
     decimals = int(registry.get("decimals", DECIMALS_DEFAULT))
     amount_raw = amount_to_raw(body.amount_gel, decimals)
+    requested_refund_at = (
+        body.refund_at.timestamp() if body.refund_at is not None else None
+    )
 
     existing = db.get_payment(body.order_id, DB_PATH)
     if existing is not None:
         if existing["status"] in {"LOCKED", "RELEASING", "REFUNDING", "RELEASED", "REFUNDED"}:
-            if existing["amount_raw"] != amount_raw:
+            existing_refund_at = existing.get("refund_at")
+            same_refund_at = (
+                existing_refund_at is None and requested_refund_at is None
+            ) or (
+                existing_refund_at is not None
+                and requested_refund_at is not None
+                and abs(existing_refund_at - requested_refund_at) < 0.000001
+            )
+            if existing["amount_raw"] != amount_raw or not same_refund_at:
                 raise HTTPException(
-                    status_code=409, detail="Order was already locked for a different amount"
+                    status_code=409,
+                    detail="Order was already locked with different payment terms",
                 )
             if existing["lock_signature"]:
                 return lock_transaction_result(existing["lock_signature"])
         raise HTTPException(status_code=409, detail="Order lock is already being processed")
 
-    if not db.create_payment(body.order_id, amount_raw, time.time(), DB_PATH):
+    if not db.create_payment(
+        body.order_id,
+        amount_raw,
+        time.time(),
+        DB_PATH,
+        refund_at=requested_refund_at,
+    ):
         raise HTTPException(status_code=409, detail="Order lock is already being processed")
 
     destination = registry.get("token_accounts", {}).get("escrow")
@@ -374,13 +393,18 @@ async def verify_transaction(signature: str, request: Request) -> dict[str, Any]
 async def auto_refund_worker(application: FastAPI) -> None:
     timeout_seconds = int(os.getenv("ESCROW_TIMEOUT_SEC", "120"))
     while True:
-        cutoff = time.time() - timeout_seconds
-        for payment in db.list_expired_locks(cutoff, DB_PATH):
+        now = time.time()
+        for payment in db.list_expired_locks(now, timeout_seconds, DB_PATH):
+            reason = (
+                "delivery_deadline"
+                if payment.get("refund_at") is not None
+                else "escrow_timeout"
+            )
             try:
                 await refund_order(
                     payment["order_id"],
                     application,
-                    "escrow_timeout",
+                    reason,
                 )
             except HTTPException as exc:
                 logger.error(

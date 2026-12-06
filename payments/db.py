@@ -38,7 +38,8 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 refund_reason TEXT,
                 refunded_at REAL,
                 control_notified INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL
+                created_at REAL NOT NULL,
+                refund_at REAL
             )
             """
         )
@@ -50,6 +51,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
             ("refund_reason", "TEXT"),
             ("refunded_at", "REAL"),
             ("control_notified", "INTEGER NOT NULL DEFAULT 0"),
+            ("refund_at", "REAL"),
         ):
             if name not in columns:
                 connection.execute(
@@ -66,16 +68,22 @@ def get_payment(order_id: str, db_path: Path = DB_PATH) -> dict[str, Any] | None
 
 
 def create_payment(
-    order_id: str, amount_raw: int, created_at: float, db_path: Path = DB_PATH
+    order_id: str,
+    amount_raw: int,
+    created_at: float,
+    db_path: Path = DB_PATH,
+    *,
+    refund_at: float | None = None,
 ) -> bool:
     try:
         with connect(db_path) as connection:
             connection.execute(
                 """
-                INSERT INTO payments (order_id, amount_raw, status, created_at)
-                VALUES (?, ?, 'LOCKING', ?)
+                INSERT INTO payments
+                    (order_id, amount_raw, status, created_at, refund_at)
+                VALUES (?, ?, 'LOCKING', ?, ?)
                 """,
-                (order_id, amount_raw, created_at),
+                (order_id, amount_raw, created_at, refund_at),
             )
         return True
     except sqlite3.IntegrityError:
@@ -152,12 +160,19 @@ def restore_locked(order_id: str, target: str, db_path: Path = DB_PATH) -> None:
 
 
 def list_expired_locks(
-    cutoff: float, db_path: Path = DB_PATH
+    now: float, timeout_seconds: int, db_path: Path = DB_PATH
 ) -> list[dict[str, Any]]:
     with connect(db_path) as connection:
         rows = connection.execute(
-            "SELECT * FROM payments WHERE status = 'LOCKED' AND created_at <= ?",
-            (cutoff,),
+            """
+            SELECT * FROM payments
+            WHERE status = 'LOCKED'
+                AND (
+                    (refund_at IS NOT NULL AND refund_at <= ?)
+                    OR (refund_at IS NULL AND created_at <= ?)
+                )
+            """,
+            (now, now - timeout_seconds),
         ).fetchall()
     return [dict(row) for row in rows]
 

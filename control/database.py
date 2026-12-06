@@ -285,6 +285,7 @@ class ControlStore:
                     price_gel=quote.price_gel,
                     state=OrderState.RECEIVED,
                     guard_decision=decision,
+                    deliver_by=mandate.deliver_by,
                     created_at=now,
                     updated_at=now,
                 )

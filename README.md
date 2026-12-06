@@ -90,7 +90,7 @@ intentional:
 | Product title conflicts with specifications | The agent comparison shows title and specification values separately and flags contradictions/unverified claims. Control separately checks the actual structured product specifications against the signed mandate; a failed must-have rule is `DENY`. |
 | Budget and human approval | A quote above the mandate's remaining budget is `DENY`. A valid quote above the Guard's `100 GEL` automatic-approval threshold is `ASK_HUMAN`; it waits for an authenticated human decision before any payment lock. The user must also explicitly request/select a purchase. |
 | Repeated requests or locks | Control stores purchase request IDs and rejects reuse for different request data. Payments uses `order_id` as a unique lock key: repeating a completed lock for the same amount returns its saved signature; a different amount or in-progress lock returns a conflict. Release/refund transitions are claimed atomically. |
-| Delivery mismatch or missing verification | A positive verdict releases escrow only after verification. A mismatch marks the order disputed and immediately requests a tGEL refund; a failed payment request leaves the order disputed for retry. A still-locked payment is automatically refunded after `ESCROW_TIMEOUT_SEC` (default `120` seconds); the worker checks every 15 seconds and retries Control reconciliation from a durable outbox. |
+| Delivery mismatch or missing verification | A positive verdict releases escrow only after verification. A mismatch marks the order disputed and immediately requests a tGEL refund; a failed payment request leaves the order disputed for retry. Payments refunds Control orders at the signed mandate's `deliver_by` deadline; locks created without a deadline use the `ESCROW_TIMEOUT_SEC` fallback (default `120` seconds). The worker checks every 15 seconds and retries Control reconciliation from a durable outbox. |
 | Merchant or RPC failure | Merchant MCP calls have a 10-second timeout; Control's merchant HTTP calls use a 5-second timeout. Payment confirmation checks the exact transaction after ambiguous send timeouts to avoid duplicate transfers. Devnet setup retries recognized rate limits with 1.5, 3, and 6 second backoffs. |
 | SQLite and demo service state | SQLite keeps the demo simple and locally inspectable, but it is not a horizontally scalable production datastore. Merchant quotes and orders are held in service memory, so a merchant restart loses them. Run one instance of each service for the demo. |
 
@@ -213,6 +213,11 @@ after Control is running:
 ```powershell
 .\.venv\Scripts\python.exe -m agent.seed_demo_mandates
 ```
+
+The **Budget Denial** scenario uses a dedicated signed mandate capped at `50 GEL`,
+below Shop A's matching laptop quote (`1450 GEL`), so Control's deterministic
+remaining-budget rule returns a real `DENY`. The Shop C prompt-injection preset
+remains separate and continues to exercise the injection Guard and audit trail.
 
 ### Tests and live smoke checks
 

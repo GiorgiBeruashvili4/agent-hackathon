@@ -33,7 +33,7 @@ ORDER_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
         {OrderState.APPROVED, OrderState.REJECTED}
     ),
     OrderState.APPROVED: frozenset(
-        {OrderState.PAYMENT_LOCKED, OrderState.PAYMENT_FAILED}
+        {OrderState.PAYMENT_LOCKED, OrderState.PAYMENT_FAILED, OrderState.REFUNDED}
     ),
     OrderState.PAYMENT_LOCKED: frozenset(
         {
@@ -54,7 +54,7 @@ ORDER_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
         }
     ),
     OrderState.REJECTED: frozenset(),
-    OrderState.PAYMENT_FAILED: frozenset(),
+    OrderState.PAYMENT_FAILED: frozenset({OrderState.REFUNDED}),
     OrderState.MERCHANT_ORDER_FAILED: frozenset({OrderState.REFUNDED}),
     OrderState.DELIVERY_VERIFIED: frozenset(),
     OrderState.DELIVERY_DISPUTED: frozenset({OrderState.REFUNDED}),

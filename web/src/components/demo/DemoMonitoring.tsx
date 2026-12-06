@@ -40,6 +40,7 @@ interface LiveOrder {
   order_id: string;
   state: string;
   price_gel: number | string;
+  deliver_by?: string | null;
   escrow_ref?: string | null;
   lock_signature?: string | null;
   lock_explorer_url?: string | null;
@@ -210,6 +211,12 @@ export default function DemoMonitoring({
                   <dt className="text-xs text-slate-500">თანხა</dt>
                   <dd className="font-semibold text-slate-800">{liveOrder.price_gel} GEL</dd>
                 </div>
+                {liveOrder.deliver_by && (
+                  <div>
+                    <dt className="text-xs text-slate-500">მიწოდების ვადა</dt>
+                    <dd className="font-semibold text-slate-800">{liveOrder.deliver_by}</dd>
+                  </div>
+                )}
                 <div>
                   <dt className="text-xs text-slate-500">Guard</dt>
                   <dd className="font-semibold text-slate-800">
@@ -432,6 +439,7 @@ function isLiveOrder(value: unknown): value is LiveOrder {
       "refund_explorer_url",
       "refund_reason",
       "refunded_at",
+      "deliver_by",
       "delivery_reason",
       "delivery_checked_at",
       "merchant_order_id",

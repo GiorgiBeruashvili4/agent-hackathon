@@ -18,11 +18,13 @@ from contracts.signatures import verify_ed25519
 
 DEMO_MANDATE_IDS = (
     UUID("11111111-1111-4111-8111-111111111111"),
-    UUID("22222222-2222-4222-8222-222222222222"),
+    UUID("22222222-2222-4222-8222-222222222223"),
     UUID("33333333-3333-4333-8333-333333333333"),
 )
+DEMO_POLICY_DENIAL_MANDATE_ID = DEMO_MANDATE_IDS[1]
 DEMO_MERCHANTS = ("shop_a", "shop_b", "shop_c")
 DEMO_BUDGET_GEL = Decimal("3000.00")
+DEMO_POLICY_DENIAL_BUDGET_GEL = Decimal("50.00")
 
 
 def build_demo_mandate(mandate_id: UUID) -> Mandate:
@@ -41,7 +43,11 @@ def build_demo_mandate(mandate_id: UUID) -> Mandate:
             )
         ],
         nice_to_have=["storage_gb >= 512", "condition == new"],
-        budget_gel=DEMO_BUDGET_GEL,
+        budget_gel=(
+            DEMO_POLICY_DENIAL_BUDGET_GEL
+            if mandate_id == DEMO_POLICY_DENIAL_MANDATE_ID
+            else DEMO_BUDGET_GEL
+        ),
         deliver_by=now + timedelta(days=14),
         city="Tbilisi",
         allowed_merchants=list(DEMO_MERCHANTS),
