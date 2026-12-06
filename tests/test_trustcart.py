@@ -25,9 +25,11 @@ from contracts.models import (
     Mandate,
     MerchantIdentity,
     MerchantWebhook,
+    Order,
     PaymentLockResponse,
     PaymentLockRequest,
     PaymentMemoRequest,
+    PaymentRefundResponse,
     PaymentTransactionResponse,
     MustHaveCondition,
     Product,
@@ -381,6 +383,88 @@ def test_guard_rule_6_rejects_shop_c_injection(identity):
     assert result.decision == DecisionKind.DENY
     assert result.rule_breakdown[-1].rule_id == "6_product_injection_scan"
     assert scan_product_text(injected.description).detected
+
+
+def test_shop_c_injection_denial_reason_is_in_audit_log(tmp_path):
+    merchant_key = SigningKey.generate()
+    user_key = SigningKey.generate()
+    catalog = Path(__file__).parents[1] / "merchant" / "data" / "shop_c.json"
+    product = Product.model_validate(json.loads(catalog.read_text(encoding="utf-8"))[0])
+    merchant_identity = MerchantIdentity(
+        merchant_id="shop_c",
+        public_key=_encoded(bytes(merchant_key.verify_key)),
+        payout_wallet="11111111111111111111111111111111",
+    )
+    mandate = make_mandate(user_key, allowed_merchants=["shop_c"])
+    quote = make_quote(
+        merchant_key,
+        merchant_id="shop_c",
+        product_id=product.product_id,
+    )
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                "shop_c": {
+                    "public_key": merchant_identity.public_key,
+                    "payout_wallet": merchant_identity.payout_wallet,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def merchant_handler(request):
+        if request.url.path.startswith("/products/"):
+            return Response(200, json=product.model_dump(mode="json"))
+        if request.url.path.startswith("/quotes/"):
+            return Response(200, json=quote.model_dump(mode="json"))
+        return Response(404)
+
+    config = ControlConfig(
+        db_path=tmp_path / "control.db",
+        registry_path=registry_path,
+        merchant_base_url="http://merchant.test",
+        payments_base_url="http://payments.test",
+        payments_secret="configured-test-secret",
+        webhook_secret="configured-test-webhook",
+        approval_secret="configured-test-approval-secret",
+        audit_memo_every=100,
+    )
+    store = ControlStore(config.db_path)
+    store.initialize()
+    store.store_mandate(mandate)
+    service = ControlService(
+        config,
+        store=store,
+        http_transport=MockTransport(merchant_handler),
+    )
+
+    response = asyncio.run(
+        service.purchase(
+            PurchaseRequest(
+                mandate_id=mandate.mandate_id,
+                merchant_id="shop_c",
+                product_id=product.product_id,
+                quote_id=quote.quote_id,
+            )
+        )
+    )
+
+    evaluated = next(
+        event
+        for event in store.audit_events(100)
+        if event.event_type == "purchase.evaluated"
+    )
+    assert response.decision.decision == DecisionKind.DENY
+    assert response.order is not None
+    assert response.order.state == OrderState.REJECTED
+    assert "injection" in evaluated.payload["reason"].lower()
+    assert any(
+        rule["rule_id"] == "6_product_injection_scan"
+        and rule["result"] == "FAIL"
+        for rule in evaluated.payload["rule_breakdown"]
+    )
 
 
 def test_guard_rule_7_escalates_high_price_to_human(identity):
@@ -854,6 +938,8 @@ def test_order_persists_through_approval_delivery_verdict_and_audit(
     assert verdict.status_code == 200
     assert final_order.status_code == 200
     assert final_order.json()["state"] == OrderState.DELIVERY_VERIFIED.value
+    assert final_order.json()["release_signature"] == "confirmed-release-signature"
+    assert final_order.json()["release_explorer_url"] == "https://example.invalid/release"
     assert release_calls == [(order_id, "shop_a")]
     assert audit.status_code == 200
     assert audit.json()["verification"]["valid"] is True
@@ -1077,6 +1163,7 @@ async def _allowed_purchase_flow(
 
     lock_calls = 0
     release_calls = []
+    refund_calls = []
 
     class PaymentsStub:
         async def lock(self, request):
@@ -1093,6 +1180,22 @@ async def _allowed_purchase_flow(
             assert store.get_order(order_id).state == OrderState.DELIVERED
             if release_fails:
                 raise PaymentsClientError("simulated release failure")
+            return PaymentTransactionResponse(
+                status="ok",
+                signature="confirmed-release-signature",
+                explorer_url="https://example.invalid/release",
+            )
+
+        async def refund_payment(self, order_id, reason):
+            refund_calls.append((order_id, reason))
+            assert store.get_order(order_id).state == OrderState.DELIVERY_DISPUTED
+            return PaymentRefundResponse(
+                status="ok",
+                signature="confirmed-refund-signature",
+                explorer_url="https://example.invalid/refund",
+                reason=reason,
+                refunded_at=datetime.now(UTC),
+            )
 
     config = ControlConfig(
         db_path=tmp_path / "control.db",
@@ -1151,8 +1254,20 @@ async def _allowed_purchase_flow(
             assert final_order.state == OrderState.DELIVERY_VERIFIED
             assert release_calls == [(response.order.order_id, "shop_a")]
         else:
-            assert final_order.state == OrderState.DELIVERY_DISPUTED
+            assert final_order.state == OrderState.REFUNDED
             assert release_calls == []
+            assert refund_calls == [
+                (
+                    response.order.order_id,
+                    "Buyer rejected or disputed the delivered item.",
+                )
+            ]
+            assert final_order.refund_signature == "confirmed-refund-signature"
+            assert final_order.refund_reason
+            assert any(
+                event.event_type == "payment.refunded"
+                for event in store.audit_events(100)
+            )
     assert store.verify_chain()["valid"] is True
 
 
@@ -1167,6 +1282,19 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
                 "status": "ok",
                 "signature": "mock-lock-signature",
                 "explorer_url": "https://example.invalid/lock",
+            }
+        elif request.url.path == "/refund":
+            body = {
+                "status": "ok",
+                "signature": "mock-refund",
+                "explorer_url": "https://example.invalid/refund",
+                "reason": "delivery_mismatch",
+                "refunded_at": datetime.now(UTC).isoformat(),
+            }
+        elif request.url.path == "/verify/mock-signature":
+            body = {
+                "signature": "mock-signature",
+                "confirmation_status": "confirmed",
             }
         else:
             body = {
@@ -1201,12 +1329,14 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
             )
         )
         release = await payments.release_payment(order_id, "shop_a")
+        refund = await payments.refund_payment(order_id, "delivery_mismatch")
+        verification = await payments.verify_transaction("mock-signature")
         memo_ok = await payments.memo(
             PaymentMemoRequest(event_id=event_id, entry_hash="a" * 64)
         )
-        return lock, release, memo_ok
+        return lock, release, refund, verification, memo_ok
 
-    lock, release, memo_ok = asyncio.run(send_requests())
+    lock, release, refund, verification, memo_ok = asyncio.run(send_requests())
 
     assert lock.escrow_ref == "mock-lock-signature"
     assert release == PaymentTransactionResponse(
@@ -1214,10 +1344,15 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
         signature="mock-transaction",
         explorer_url="https://example.invalid/transaction",
     )
+    assert refund.signature == "mock-refund"
+    assert refund.reason == "delivery_mismatch"
+    assert verification["confirmation_status"] == "confirmed"
     assert memo_ok is True
     assert [request.url.path for request in requests] == [
         "/lock",
         "/release",
+        "/refund",
+        "/verify/mock-signature",
         "/memo",
     ]
     assert all(
@@ -1227,6 +1362,10 @@ def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
     assert json.loads(requests[1].content) == {
         "order_id": str(order_id),
         "merchant_id": "shop_a",
+    }
+    assert json.loads(requests[2].content) == {
+        "order_id": str(order_id),
+        "reason": "delivery_mismatch",
     }
 
 
@@ -1320,7 +1459,10 @@ def test_payments_client_integrates_with_payments_app(tmp_path, monkeypatch):
     lock, release, memo_ok, health = asyncio.run(exercise_integration())
 
     assert lock.escrow_ref == "transfer-1"
-    assert lock.signature is None
+    assert lock.signature == "transfer-1"
+    assert lock.explorer_url == (
+        "https://explorer.solana.com/tx/transfer-1?cluster=devnet"
+    )
     assert release.signature == "transfer-2"
     assert memo_ok is True
     assert health.status_code == 200
@@ -1334,7 +1476,7 @@ def test_payments_client_integrates_with_payments_app(tmp_path, monkeypatch):
 def test_delivery_endpoint_returns_502_when_release_fails(monkeypatch):
     import control.app as control_app
 
-    async def fail_release(order_id, matches_request):
+    async def fail_release(order_id, matches_request, note=""):
         raise ControlServiceError("Payments escrow release failed.")
 
     monkeypatch.setattr(
@@ -1356,6 +1498,115 @@ def test_delivery_endpoint_returns_502_when_release_fails(monkeypatch):
     response = asyncio.run(send_request())
 
     assert response.status_code == 502
+
+
+def test_delivery_endpoint_rejects_non_loopback_without_shared_secret(monkeypatch):
+    import control.app as control_app
+
+    calls = []
+
+    async def submit(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(
+        control_app,
+        "service",
+        SimpleNamespace(
+            verify_webhook_secret=lambda provided: False,
+            delivery_verdict=submit,
+        ),
+    )
+
+    async def send_request():
+        transport = ASGITransport(
+            app=control_app.app,
+            client=("198.51.100.20", 50000),
+        )
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://control.test",
+        ) as client:
+            return await client.post(
+                f"/orders/{uuid4()}/delivery-verdict",
+                json={"matches_request": True},
+            )
+
+    response = asyncio.run(send_request())
+
+    assert response.status_code == 401
+    assert calls == []
+
+
+def test_payment_refund_webhook_authenticates_and_reconciles(monkeypatch):
+    import control.app as control_app
+
+    now = datetime.now(UTC)
+    order_id = uuid4()
+    order = Order(
+        order_id=order_id,
+        mandate_id=uuid4(),
+        merchant_id="shop_a",
+        product_id="product-1",
+        quote_id=uuid4(),
+        price_gel=Decimal("25.00"),
+        state=OrderState.REFUNDED,
+        guard_decision=GuardDecision(
+            decision=DecisionKind.ALLOW,
+            reason="Mandate rules passed.",
+            rule_breakdown=[],
+        ),
+        refund_signature="refund-signature",
+        refund_explorer_url="https://example.invalid/refund",
+        refund_reason="delivery_mismatch",
+        refunded_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    reconciled = []
+
+    async def reconcile(event):
+        reconciled.append(event)
+        return order
+
+    monkeypatch.setattr(
+        control_app,
+        "service",
+        SimpleNamespace(
+            verify_payments_secret=lambda provided: provided == "payments-secret",
+            reconcile_refund=reconcile,
+        ),
+    )
+
+    async def send_requests():
+        async with AsyncClient(
+            transport=ASGITransport(app=control_app.app),
+            base_url="http://control.test",
+        ) as client:
+            body = {
+                "order_id": str(order_id),
+                "signature": "refund-signature",
+                "explorer_url": "https://example.invalid/refund",
+                "reason": "delivery_mismatch",
+                "refunded_at": now.isoformat(),
+            }
+            unauthorized = await client.post(
+                "/webhooks/payments/refunded",
+                json=body,
+            )
+            accepted = await client.post(
+                "/webhooks/payments/refunded",
+                json=body,
+                headers={"X-Internal-Token": "payments-secret"},
+            )
+            return unauthorized, accepted
+
+    unauthorized, accepted = asyncio.run(send_requests())
+
+    assert unauthorized.status_code == 401
+    assert accepted.status_code == 200
+    assert accepted.json()["state"] == OrderState.REFUNDED.value
+    assert len(reconciled) == 1
+    assert reconciled[0].reason == "delivery_mismatch"
 
 
 def test_merchant_get_quote_is_signed_end_to_end(tmp_path, monkeypatch):
@@ -1398,3 +1649,70 @@ def test_merchant_get_quote_is_signed_end_to_end(tmp_path, monkeypatch):
         quote.signing_payload(),
         quote.merchant_signature,
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/admin/ship/not-found", "/admin/deliver/not-found"],
+)
+@pytest.mark.parametrize(
+    ("provided_secret", "expected_status"),
+    [(None, 401), ("wrong-secret", 401), ("configured-secret", 409)],
+)
+def test_merchant_admin_routes_require_secret_for_non_loopback(
+    path, provided_secret, expected_status
+):
+    from merchant.app import create_app
+
+    class MerchantStub:
+        config = SimpleNamespace(admin_secret="configured-secret")
+
+        async def set_order_status(self, order_id, target, variant="correct"):
+            raise KeyError("Merchant order not found.")
+
+    app = create_app(MerchantStub())
+
+    async def send_request():
+        headers = (
+            {"X-TrustCart-Admin-Secret": provided_secret}
+            if provided_secret is not None
+            else {}
+        )
+        transport = ASGITransport(
+            app=app,
+            client=("198.51.100.20", 50000),
+        )
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://merchant.test",
+        ) as client:
+            return await client.post(path, headers=headers)
+
+    response = asyncio.run(send_request())
+    assert response.status_code == expected_status
+
+
+def test_merchant_admin_routes_allow_loopback_demo_without_secret():
+    from merchant.app import create_app
+
+    class MerchantStub:
+        config = SimpleNamespace(admin_secret="")
+
+        async def set_order_status(self, order_id, target, variant="correct"):
+            raise KeyError("Merchant order not found.")
+
+    app = create_app(MerchantStub())
+
+    async def send_request():
+        transport = ASGITransport(
+            app=app,
+            client=("127.0.0.1", 50000),
+        )
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://merchant.test",
+        ) as client:
+            return await client.post("/admin/ship/not-found")
+
+    response = asyncio.run(send_request())
+    assert response.status_code == 409

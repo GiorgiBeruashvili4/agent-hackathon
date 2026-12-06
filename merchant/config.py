@@ -16,6 +16,7 @@ class MerchantConfig:
     data_dir: Path
     control_base_url: str
     webhook_secret: str
+    admin_secret: str = ""
 
 
 def load_config() -> MerchantConfig:
@@ -24,4 +25,5 @@ def load_config() -> MerchantConfig:
         data_dir=Path(__file__).resolve().parent / "data",
         control_base_url=os.getenv("CONTROL_BASE_URL", "http://127.0.0.1:8002").rstrip("/"),
         webhook_secret=os.getenv("TRUSTCART_WEBHOOK_SECRET", ""),
+        admin_secret=os.getenv("MERCHANT_ADMIN_SECRET", "").strip(),
     )

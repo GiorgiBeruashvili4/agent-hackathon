@@ -71,6 +71,44 @@
           "title": "Created At",
           "type": "string"
         },
+        "delivery_checked_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delivery Checked At"
+        },
+        "delivery_matches_request": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delivery Matches Request"
+        },
+        "delivery_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delivery Reason"
+        },
         "escrow_ref": {
           "anyOf": [
             {
@@ -85,6 +123,30 @@
         },
         "guard_decision": {
           "$ref": "#/$defs/GuardDecision"
+        },
+        "lock_explorer_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lock Explorer Url"
+        },
+        "lock_signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lock Signature"
         },
         "mandate_id": {
           "format": "uuid",
@@ -133,6 +195,93 @@
           "title": "Quote Id",
           "type": "string"
         },
+        "refund_explorer_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refund Explorer Url"
+        },
+        "refund_reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refund Reason"
+        },
+        "refund_signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refund Signature"
+        },
+        "refunded_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refunded At"
+        },
+        "release_explorer_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Release Explorer Url"
+        },
+        "release_signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Release Signature"
+        },
+        "released_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Released At"
+        },
         "state": {
           "$ref": "#/$defs/OrderState"
         },
@@ -170,7 +319,8 @@
         "shipped",
         "delivered",
         "delivery_verified",
-        "delivery_disputed"
+        "delivery_disputed",
+        "refunded"
       ],
       "title": "OrderState",
       "type": "string"

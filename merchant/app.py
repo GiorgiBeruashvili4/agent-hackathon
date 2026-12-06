@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel
 from starlette.applications import Starlette
@@ -25,6 +27,34 @@ mcp = FastMCP("TrustCart merchant")
 
 def _json(model: BaseModel) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def _authorize_admin(
+    request: Request,
+    provided_secret: str | None,
+    expected_secret: str,
+) -> None:
+    client = request.client
+    if client is not None:
+        try:
+            if ipaddress.ip_address(client.host).is_loopback:
+                return
+        except ValueError:
+            pass
+
+    if (
+        expected_secret
+        and provided_secret
+        and not expected_secret.casefold().startswith(
+            ("replace_", "replace-", "your_", "your-", "placeholder")
+        )
+        and hmac.compare_digest(expected_secret, provided_secret)
+    ):
+        return
+    raise HTTPException(
+        status_code=401,
+        detail="Merchant admin authentication required.",
+    )
 
 
 @mcp.tool()
@@ -136,7 +166,12 @@ def create_app(merchant_service: MerchantService | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Order not found.") from None
 
     @app.post("/admin/ship/{order_id}", response_model=MerchantOrderResponse)
-    async def admin_ship(order_id: str) -> MerchantOrderResponse:
+    async def admin_ship(
+        order_id: str,
+        request: Request,
+        secret: str | None = Header(default=None, alias="X-TrustCart-Admin-Secret"),
+    ) -> MerchantOrderResponse:
+        _authorize_admin(request, secret, active_service.config.admin_secret)
         try:
             return await active_service.set_order_status(order_id, "shipped")
         except (KeyError, ValueError):
@@ -147,8 +182,11 @@ def create_app(merchant_service: MerchantService | None = None) -> FastAPI:
     @app.post("/admin/deliver/{order_id}", response_model=MerchantOrderResponse)
     async def admin_deliver(
         order_id: str,
+        request: Request,
         variant: str = Query(default="correct"),
+        secret: str | None = Header(default=None, alias="X-TrustCart-Admin-Secret"),
     ) -> MerchantOrderResponse:
+        _authorize_admin(request, secret, active_service.config.admin_secret)
         if variant not in {"correct", "wrong_model"}:
             raise HTTPException(status_code=422, detail="Unsupported delivery variant.")
         try:

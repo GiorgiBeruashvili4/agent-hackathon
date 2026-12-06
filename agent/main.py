@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx2
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from google import genai
 from google.genai import errors, types
 from jsonschema import (
@@ -33,10 +35,11 @@ from agent.control import (
     ControlRequestError,
     fetch_order_record,
     has_explicit_purchase_intent,
+    submit_approval_decision,
     submit_delivery_verdict,
     submit_purchase_request,
 )
-from contracts.models import PurchaseRequest
+from contracts.models import ApprovalDecision, PurchaseRequest
 from agent.delivery import (
     DeliveryCheckRequest,
     DeliveryVerdict,
@@ -69,6 +72,7 @@ GENERATION_TEMPERATURE = 0.1
 MAX_TOOL_ROUNDS = 6
 MAX_TOOL_CALLS_PER_TURN = 15
 REQUIREMENTS_EXTRACTION_TIMEOUT_SECONDS = 30.0
+GEMINI_GENERATION_TIMEOUT_SECONDS = 30.0
 
 
 class ChatRequest(BaseModel):
@@ -147,14 +151,24 @@ async def stream_agent_steps(
     yield _event("step", step="accepted")
     yield _event("step", step="normalizing_requirements")
     try:
-        requirements = await extract_requirements(message, client, model)
+        requirements = await asyncio.wait_for(
+            extract_requirements(message, client, model),
+            timeout=REQUIREMENTS_EXTRACTION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("Gemini requirements extraction timed out")
+        yield _event("error", message="მოთხოვნების დამუშავებას დრო ამოეწურა.")
+        yield _event("done")
+        return
     except errors.APIError:
         logger.exception("Gemini requirements extraction failed")
         yield _event("error", message="Requirements extraction failed.")
+        yield _event("done")
         return
     except (ValidationError, ValueError):
         logger.exception("Gemini returned invalid requirements")
         yield _event("error", message="The assistant returned invalid requirements.")
+        yield _event("done")
         return
     yield _event("requirements", requirements=requirements.model_dump(mode="json"))
 
@@ -183,6 +197,7 @@ async def stream_agent_steps(
         logger.exception("Merchant MCP request failed")
         note = "Merchant-ის კატალოგი დროებით მიუწვდომელია; შესყიდვის მოთხოვნა არ გაგზავნილა."
         logger.info("reasoning=%s", note)
+        yield _event("error", message=note)
         for event in _final_events([], requirements, None, [note]):
             yield event
 
@@ -477,15 +492,32 @@ async def _run_tool_loop(
     for round_number in range(MAX_TOOL_ROUNDS):
         yield _event("step", step="generating", round=round_number + 1)
         try:
-            response = await client.aio.models.generate_content(
-                model=model,
-                contents=contents,
-                config=config,
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=GEMINI_GENERATION_TIMEOUT_SECONDS,
             )
+        except TimeoutError:
+            logger.warning("Gemini generation timed out")
+            note = "ასისტენტის პასუხის მიღებას დრო ამოეწურა; შესყიდვის მოთხოვნა არ გაგზავნილა."
+            _record_reasoning(reasoning_notes, note)
+            yield _event("error", message=note)
+            for event in _final_events(
+                list(candidates.values()),
+                requirements,
+                purchase_result,
+                reasoning_notes,
+            ):
+                yield event
+            return
         except errors.APIError:
             logger.exception("Gemini request failed")
             note = "ასისტენტის სერვისში დროებითი შეცდომაა; შესყიდვის მოთხოვნა არ გაგზავნილა."
             _record_reasoning(reasoning_notes, note)
+            yield _event("error", message=note)
             for event in _final_events(
                 list(candidates.values()),
                 requirements,
@@ -696,7 +728,7 @@ async def _run_tool_loop(
                             step="tool_call",
                             tool="request_purchase",
                         )
-                        _, updated_purchase_result, purchase_blocked = (
+                        purchase_attempt, updated_purchase_result, purchase_blocked = (
                             await _handle_purchase_request(
                                 arguments={
                                     "product_id": str(product_id),
@@ -713,6 +745,11 @@ async def _run_tool_loop(
                                 mandate_id=mandate_id,
                             )
                         )
+                        if purchase_attempt.get("error"):
+                            yield _event(
+                                "error",
+                                message=str(purchase_attempt["error"]),
+                            )
                         if updated_purchase_result is not None:
                             purchase_result = updated_purchase_result
                             yield _event(
@@ -797,6 +834,8 @@ async def _run_tool_loop(
                             mandate_id=mandate_id,
                         )
                     )
+                if result.get("error"):
+                    yield _event("error", message=str(result["error"]))
                 if updated_purchase_result is not None:
                     purchase_result = updated_purchase_result
                     selected_product = next(
@@ -1501,6 +1540,53 @@ async def stream_delivery_check(
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+def _is_local_approval_request(request: Request) -> bool:
+    client = request.client
+    origin = request.headers.get("origin")
+    if client is None or origin is None:
+        return False
+    try:
+        if not ipaddress.ip_address(client.host).is_loopback:
+            return False
+    except ValueError:
+        return False
+
+    parsed_origin = urlsplit(origin)
+    if parsed_origin.scheme not in {"http", "https"} or not parsed_origin.hostname:
+        return False
+    if parsed_origin.hostname.casefold() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parsed_origin.hostname).is_loopback
+    except ValueError:
+        return False
+
+
+@app.post("/approvals")
+async def submit_approval(
+    approval: ApprovalDecision,
+    request: Request,
+) -> dict[str, str]:
+    if not _is_local_approval_request(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Approvals are available only from the local demo UI.",
+        )
+    secret = os.getenv("CONTROL_APPROVAL_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(
+            status_code=503,
+            detail="The server-side Control approval secret is not configured.",
+        )
+    control_url = os.getenv("CONTROL_URL", DEFAULT_CONTROL_URL)
+    try:
+        await submit_approval_decision(approval, control_url, secret)
+    except ControlRequestError as error:
+        status_code = 504 if error.timed_out else 502
+        raise HTTPException(status_code=status_code, detail=str(error)) from None
+    return {"status": "submitted"}
 
 
 @app.post("/requirements", response_model=Requirements)

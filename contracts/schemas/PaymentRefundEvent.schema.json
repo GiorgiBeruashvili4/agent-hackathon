@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "explorer_url": {
+      "minLength": 1,
+      "title": "Explorer Url",
+      "type": "string"
+    },
+    "order_id": {
+      "format": "uuid",
+      "title": "Order Id",
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "refunded_at": {
+      "format": "date-time",
+      "title": "Refunded At",
+      "type": "string"
+    },
+    "signature": {
+      "minLength": 1,
+      "title": "Signature",
+      "type": "string"
+    }
+  },
+  "required": [
+    "order_id",
+    "signature",
+    "explorer_url",
+    "reason",
+    "refunded_at"
+  ],
+  "title": "PaymentRefundEvent",
+  "type": "object"
+}

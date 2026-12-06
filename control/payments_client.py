@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -12,6 +13,7 @@ from contracts.models import (
     PaymentLockRequest,
     PaymentLockResponse,
     PaymentMemoRequest,
+    PaymentRefundResponse,
     PaymentTransactionResponse,
 )
 from control.config import ControlConfig
@@ -56,7 +58,13 @@ class PaymentsClient:
             escrow_ref = payload.get("escrow_ref") or payload.get("signature")
             if not isinstance(escrow_ref, str) or not escrow_ref:
                 raise PaymentsClientError("Payments returned no escrow transaction signature.")
-            return PaymentLockResponse(escrow_ref=escrow_ref)
+            signature = payload.get("signature")
+            explorer_url = payload.get("explorer_url")
+            return PaymentLockResponse(
+                escrow_ref=escrow_ref,
+                signature=signature if isinstance(signature, str) else escrow_ref,
+                explorer_url=explorer_url if isinstance(explorer_url, str) else None,
+            )
         except (httpx.HTTPError, ValidationError, ValueError):
             raise PaymentsClientError("Payments escrow lock request failed.") from None
 
@@ -95,3 +103,45 @@ class PaymentsClient:
             return PaymentTransactionResponse.model_validate(response.json())
         except (httpx.HTTPError, ValidationError, ValueError):
             raise PaymentsClientError("Payments escrow release request failed.") from None
+
+    async def refund_payment(
+        self, order_id: UUID, reason: str
+    ) -> PaymentRefundResponse:
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.config.payments_base_url,
+                timeout=5.0,
+                transport=self.http_transport,
+            ) as client:
+                response = await client.post(
+                    "/refund",
+                    json={"order_id": str(order_id), "reason": reason[:500]},
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+            return PaymentRefundResponse.model_validate(response.json())
+        except (httpx.HTTPError, ValidationError, ValueError):
+            raise PaymentsClientError("Payments escrow refund request failed.") from None
+
+    async def verify_transaction(self, signature: str) -> dict[str, object]:
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.config.payments_base_url,
+                timeout=10.0,
+                transport=self.http_transport,
+            ) as client:
+                response = await client.get(
+                    f"/verify/{quote(signature, safe='')}",
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise PaymentsClientError(
+                    "Payments returned an invalid transaction verification."
+                )
+            return payload
+        except (httpx.HTTPError, ValueError):
+            raise PaymentsClientError(
+                "Payments transaction verification failed."
+            ) from None

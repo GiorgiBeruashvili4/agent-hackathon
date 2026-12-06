@@ -1,10 +1,18 @@
 {
   "enum": [
-    "pending",
-    "confirmed",
+    "received",
+    "awaiting_human",
+    "approved",
     "rejected",
-    "cancelled",
-    "fulfilled"
+    "payment_locked",
+    "payment_failed",
+    "merchant_order_created",
+    "merchant_order_failed",
+    "shipped",
+    "delivered",
+    "delivery_verified",
+    "delivery_disputed",
+    "refunded"
   ],
   "title": "OrderState",
   "type": "string"

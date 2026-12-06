@@ -18,6 +18,7 @@ class OrderState(str, Enum):
     DELIVERED = "delivered"
     DELIVERY_VERIFIED = "delivery_verified"
     DELIVERY_DISPUTED = "delivery_disputed"
+    REFUNDED = "refunded"
 
 
 ORDER_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
@@ -38,18 +39,26 @@ ORDER_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
         {
             OrderState.MERCHANT_ORDER_CREATED,
             OrderState.MERCHANT_ORDER_FAILED,
+            OrderState.REFUNDED,
         }
     ),
-    OrderState.MERCHANT_ORDER_CREATED: frozenset({OrderState.SHIPPED}),
-    OrderState.SHIPPED: frozenset({OrderState.DELIVERED}),
+    OrderState.MERCHANT_ORDER_CREATED: frozenset(
+        {OrderState.SHIPPED, OrderState.REFUNDED}
+    ),
+    OrderState.SHIPPED: frozenset({OrderState.DELIVERED, OrderState.REFUNDED}),
     OrderState.DELIVERED: frozenset(
-        {OrderState.DELIVERY_VERIFIED, OrderState.DELIVERY_DISPUTED}
+        {
+            OrderState.DELIVERY_VERIFIED,
+            OrderState.DELIVERY_DISPUTED,
+            OrderState.REFUNDED,
+        }
     ),
     OrderState.REJECTED: frozenset(),
     OrderState.PAYMENT_FAILED: frozenset(),
-    OrderState.MERCHANT_ORDER_FAILED: frozenset(),
+    OrderState.MERCHANT_ORDER_FAILED: frozenset({OrderState.REFUNDED}),
     OrderState.DELIVERY_VERIFIED: frozenset(),
-    OrderState.DELIVERY_DISPUTED: frozenset(),
+    OrderState.DELIVERY_DISPUTED: frozenset({OrderState.REFUNDED}),
+    OrderState.REFUNDED: frozenset(),
 }
 
 

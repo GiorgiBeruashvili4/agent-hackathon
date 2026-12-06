@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import httpx2
 
 from contracts.models import (
+    ApprovalDecision,
     DecisionKind,
     GuardDecision,
     Order,
@@ -21,6 +22,8 @@ from agent.control import (
     ControlRequestError,
     ControlPurchaseResult,
     has_explicit_purchase_intent,
+    submit_delivery_verdict,
+    submit_approval_decision,
     submit_purchase_request,
 )
 from agent.main import _handle_purchase_request
@@ -58,6 +61,7 @@ class _FakeResponse:
 class _FakeHTTPClient:
     def __init__(self, response: _FakeResponse | None = None) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.headers: list[dict[str, str] | None] = []
         self.response = response or _FakeResponse()
 
     async def __aenter__(self) -> _FakeHTTPClient:
@@ -66,12 +70,113 @@ class _FakeHTTPClient:
     async def __aexit__(self, *args: Any) -> None:
         return None
 
-    async def post(self, url: str, *, json: dict[str, Any]) -> _FakeResponse:
+    async def post(
+        self,
+        url: str,
+        *,
+        json: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> _FakeResponse:
         self.calls.append((url, json))
+        self.headers.append(headers)
         return self.response
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_approval_proxy_is_loopback_only(self) -> None:
+        import agent.main as agent_main
+
+        payload = {
+            "order_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "decision": "approve",
+        }
+        with (
+            patch.dict("os.environ", {"CONTROL_APPROVAL_SECRET": "server-secret"}),
+            patch.object(
+                agent_main,
+                "submit_approval_decision",
+                new_callable=AsyncMock,
+            ) as submit,
+        ):
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=agent_main.app),
+                base_url="http://agent.test",
+            ) as local_client:
+                local_response = await local_client.post(
+                    "/approvals",
+                    json=payload,
+                    headers={"Origin": "http://127.0.0.1:5173"},
+                )
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(
+                    app=agent_main.app,
+                    client=("198.51.100.20", 50000),
+                ),
+                base_url="http://agent.test",
+            ) as remote_client:
+                remote_response = await remote_client.post(
+                    "/approvals",
+                    json=payload,
+                    headers={"Origin": "http://127.0.0.1:5173"},
+                )
+
+        self.assertEqual(local_response.status_code, 200)
+        self.assertEqual(remote_response.status_code, 403)
+        submit.assert_awaited_once()
+
+    async def test_approval_decision_uses_server_side_control_secret(self) -> None:
+        client = _FakeHTTPClient()
+        approval = ApprovalDecision(
+            order_id=UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+            decision="approve",
+        )
+        with patch("agent.control.httpx2.AsyncClient", return_value=client):
+            await submit_approval_decision(
+                approval,
+                "http://control.local/",
+                "server-only-secret",
+            )
+
+        self.assertEqual(
+            client.calls[0],
+            (
+                "http://control.local/approvals",
+                {
+                    "order_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "decision": "approve",
+                },
+            ),
+        )
+        self.assertEqual(
+            client.headers[0],
+            {"X-Approval-Secret": "server-only-secret"},
+        )
+
+    async def test_delivery_verdict_uses_server_side_webhook_secret(self) -> None:
+        client = _FakeHTTPClient()
+        with (
+            patch("agent.control.httpx2.AsyncClient", return_value=client),
+            patch.dict("os.environ", {"TRUSTCART_WEBHOOK_SECRET": "server-secret"}),
+        ):
+            await submit_delivery_verdict(
+                order_id="order-1",
+                matches_request=False,
+                note="Mismatch",
+                control_url="https://control.example/",
+            )
+
+        self.assertEqual(
+            client.calls[0],
+            (
+                "https://control.example/orders/order-1/delivery-verdict",
+                {"matches_request": False, "note": "Mismatch"},
+            ),
+        )
+        self.assertEqual(
+            client.headers[0],
+            {"X-TrustCart-Webhook-Secret": "server-secret"},
+        )
+
     async def test_control_request_posts_contract_identifiers_without_price_or_wallet(self) -> None:
         client = _FakeHTTPClient()
         with patch("agent.control.httpx2.AsyncClient", return_value=client):

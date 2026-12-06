@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -34,10 +35,26 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 lock_signature TEXT,
                 release_signature TEXT,
                 refund_signature TEXT,
+                refund_reason TEXT,
+                refunded_at REAL,
+                control_notified INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL
             )
             """
         )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(payments)").fetchall()
+        }
+        for name, declaration in (
+            ("refund_reason", "TEXT"),
+            ("refunded_at", "REAL"),
+            ("control_notified", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE payments ADD COLUMN {name} {declaration}"
+                )
 
 
 def get_payment(order_id: str, db_path: Path = DB_PATH) -> dict[str, Any] | None:
@@ -93,7 +110,12 @@ def claim_transition(
 
 
 def finish_transition(
-    order_id: str, target: str, signature: str, db_path: Path = DB_PATH
+    order_id: str,
+    target: str,
+    signature: str,
+    db_path: Path = DB_PATH,
+    *,
+    reason: str | None = None,
 ) -> None:
     if target == "RELEASING":
         terminal_status, signature_column = "RELEASED", "release_signature"
@@ -102,10 +124,21 @@ def finish_transition(
     else:
         raise ValueError(f"Unsupported payment transition: {target}")
     with connect(db_path) as connection:
-        connection.execute(
-            f"UPDATE payments SET status = ?, {signature_column} = ? WHERE order_id = ?",
-            (terminal_status, signature, order_id),
-        )
+        if target == "REFUNDING":
+            connection.execute(
+                """
+                UPDATE payments
+                SET status = ?, refund_signature = ?, refund_reason = ?,
+                    refunded_at = ?, control_notified = 0
+                WHERE order_id = ?
+                """,
+                (terminal_status, signature, reason, time.time(), order_id),
+            )
+        else:
+            connection.execute(
+                f"UPDATE payments SET status = ?, {signature_column} = ? WHERE order_id = ?",
+                (terminal_status, signature, order_id),
+            )
 
 
 def restore_locked(order_id: str, target: str, db_path: Path = DB_PATH) -> None:
@@ -127,3 +160,23 @@ def list_expired_locks(
             (cutoff,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_unnotified_refunds(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT * FROM payments
+            WHERE status = 'REFUNDED' AND refund_signature IS NOT NULL
+                AND control_notified = 0
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_control_notified(order_id: str, db_path: Path = DB_PATH) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "UPDATE payments SET control_notified = 1 WHERE order_id = ? AND status = 'REFUNDED'",
+            (order_id,),
+        )

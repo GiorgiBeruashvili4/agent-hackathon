@@ -35,6 +35,7 @@ class ControlConfig:
     webhook_secret: str
     approval_secret: str
     audit_memo_every: int
+    control_host: str = "127.0.0.1"
 
 
 def load_config() -> ControlConfig:
@@ -81,4 +82,5 @@ def load_config() -> ControlConfig:
         webhook_secret=os.getenv("TRUSTCART_WEBHOOK_SECRET", ""),
         approval_secret=approval_secret,
         audit_memo_every=memo_every,
+        control_host=control_host,
     )

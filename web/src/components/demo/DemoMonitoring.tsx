@@ -41,6 +41,18 @@ interface LiveOrder {
   state: string;
   price_gel: number | string;
   escrow_ref?: string | null;
+  lock_signature?: string | null;
+  lock_explorer_url?: string | null;
+  release_signature?: string | null;
+  release_explorer_url?: string | null;
+  released_at?: string | null;
+  refund_signature?: string | null;
+  refund_explorer_url?: string | null;
+  refund_reason?: string | null;
+  refunded_at?: string | null;
+  delivery_matches_request?: boolean | null;
+  delivery_reason?: string | null;
+  delivery_checked_at?: string | null;
   merchant_order_id?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -63,6 +75,10 @@ export default function DemoMonitoring({
   const [liveOrder, setLiveOrder] = useState<LiveOrder | null>(null);
   const [liveOrderLoading, setLiveOrderLoading] = useState(false);
   const [liveOrderError, setLiveOrderError] = useState("");
+  const [verificationMessages, setVerificationMessages] = useState<
+    Record<string, string>
+  >({});
+  const [verifyingSignature, setVerifyingSignature] = useState("");
 
   useEffect(() => {
     setShowLiveAudit(activeOrderId !== null);
@@ -116,6 +132,38 @@ export default function DemoMonitoring({
       timestamps: { ...current.timestamps, [state]: new Date().toISOString() },
     }));
     onAuditRefresh();
+  };
+
+  const verifyPayment = async (signature: string) => {
+    setVerifyingSignature(signature);
+    setVerificationMessages((current) => ({ ...current, [signature]: "" }));
+    try {
+      const response = await fetch(
+        controlEndpoint(`/payments/verify/${encodeURIComponent(signature)}`),
+      );
+      if (!response.ok) {
+        throw new Error(`Devnet verification failed (${response.status}).`);
+      }
+      const value: unknown = await response.json();
+      const status =
+        isRecord(value) && typeof value.confirmation_status === "string"
+          ? value.confirmation_status
+          : "confirmed";
+      setVerificationMessages((current) => ({
+        ...current,
+        [signature]: `Verified on Devnet · ${status}`,
+      }));
+    } catch (requestError: unknown) {
+      setVerificationMessages((current) => ({
+        ...current,
+        [signature]:
+          requestError instanceof Error
+            ? requestError.message
+            : "Devnet verification failed.",
+      }));
+    } finally {
+      setVerifyingSignature("");
+    }
   };
 
   return (
@@ -192,6 +240,96 @@ export default function DemoMonitoring({
                     </dd>
                   </div>
                 )}
+                {liveOrder.delivery_matches_request !== undefined &&
+                  liveOrder.delivery_matches_request !== null && (
+                    <div>
+                      <dt className="text-xs text-slate-500">მიწოდების შემოწმება</dt>
+                      <dd className="font-semibold text-slate-800">
+                        {liveOrder.delivery_matches_request ? "ემთხვევა მოთხოვნას" : "უარყოფილია"}
+                      </dd>
+                      {liveOrder.delivery_reason && (
+                        <dd className="mt-1 text-xs text-slate-600">{liveOrder.delivery_reason}</dd>
+                      )}
+                    </div>
+                  )}
+                {liveOrder.refund_reason && (
+                  <div>
+                    <dt className="text-xs text-slate-500">Refund reason</dt>
+                    <dd className="text-sm text-slate-800">{liveOrder.refund_reason}</dd>
+                  </div>
+                )}
+                <div className="space-y-2 sm:col-span-2">
+                  {[
+                    {
+                      label: "Escrow lock",
+                      signature: liveOrder.lock_signature ?? liveOrder.escrow_ref,
+                      explorerUrl: liveOrder.lock_explorer_url,
+                    },
+                    {
+                      label: "Merchant release",
+                      signature: liveOrder.release_signature,
+                      explorerUrl: liveOrder.release_explorer_url,
+                    },
+                    {
+                      label: "Buyer refund",
+                      signature: liveOrder.refund_signature,
+                      explorerUrl: liveOrder.refund_explorer_url,
+                    },
+                  ]
+                    .filter(
+                      (transaction): transaction is typeof transaction & { signature: string } =>
+                        typeof transaction.signature === "string" &&
+                        transaction.signature.length > 0,
+                    )
+                    .map((transaction) => (
+                      <div
+                        key={transaction.label}
+                        className="rounded-lg border border-slate-200 bg-white p-2"
+                      >
+                        <p className="text-xs font-semibold text-slate-700">
+                          {transaction.label}
+                        </p>
+                        <code className="mt-1 block break-all text-[11px] text-slate-600">
+                          {transaction.signature}
+                        </code>
+                        <div className="mt-1 flex flex-wrap items-center gap-3">
+                          <a
+                            className="text-xs font-semibold text-indigo-700 underline"
+                            href={
+                              transaction.explorerUrl ??
+                              `https://explorer.solana.com/tx/${encodeURIComponent(transaction.signature)}?cluster=devnet`
+                            }
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Solana Explorer ↗
+                          </a>
+                          <button
+                            className="text-xs font-semibold text-indigo-700 underline disabled:text-slate-400"
+                            disabled={verifyingSignature === transaction.signature}
+                            onClick={() => void verifyPayment(transaction.signature)}
+                            type="button"
+                          >
+                            {verifyingSignature === transaction.signature
+                              ? "Verifying..."
+                              : "Verify on Devnet"}
+                          </button>
+                        </div>
+                        {verificationMessages[transaction.signature] && (
+                          <p
+                            className={`mt-1 text-xs ${
+                              verificationMessages[transaction.signature].startsWith("Verified")
+                                ? "text-emerald-700"
+                                : "text-rose-700"
+                            }`}
+                            role="status"
+                          >
+                            {verificationMessages[transaction.signature]}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                </div>
               </dl>
             )}
           </div>
@@ -283,12 +421,35 @@ export default function DemoMonitoring({
 function isLiveOrder(value: unknown): value is LiveOrder {
   if (!isRecord(value)) return false;
   if (
-    ["escrow_ref", "merchant_order_id", "created_at", "updated_at"].some(
+    [
+      "escrow_ref",
+      "lock_signature",
+      "lock_explorer_url",
+      "release_signature",
+      "release_explorer_url",
+      "released_at",
+      "refund_signature",
+      "refund_explorer_url",
+      "refund_reason",
+      "refunded_at",
+      "delivery_reason",
+      "delivery_checked_at",
+      "merchant_order_id",
+      "created_at",
+      "updated_at",
+    ].some(
       (field) =>
         value[field] !== undefined &&
         value[field] !== null &&
         typeof value[field] !== "string",
     )
+  ) {
+    return false;
+  }
+  if (
+    value.delivery_matches_request !== undefined &&
+    value.delivery_matches_request !== null &&
+    typeof value.delivery_matches_request !== "boolean"
   ) {
     return false;
   }
@@ -334,6 +495,7 @@ function orderStateLabel(state: string): string {
     delivered: "მიწოდებულია",
     delivery_verified: "მიწოდება დადასტურებულია",
     delivery_disputed: "მიწოდება სადავოა",
+    refunded: "თანხა დაბრუნებულია",
   };
   return labels[state.toLowerCase()] ?? "სტატუსი განახლდა";
 }
@@ -342,7 +504,7 @@ function orderStateStyle(state: string): string {
   if (["payment_locked", "merchant_order_created", "delivered", "delivery_verified"].includes(state)) {
     return "bg-emerald-100 text-emerald-800";
   }
-  if (["rejected", "payment_failed", "merchant_order_failed", "delivery_disputed"].includes(state)) {
+  if (["rejected", "payment_failed", "merchant_order_failed", "delivery_disputed", "refunded"].includes(state)) {
     return "bg-rose-100 text-rose-800";
   }
   return "bg-amber-100 text-amber-800";

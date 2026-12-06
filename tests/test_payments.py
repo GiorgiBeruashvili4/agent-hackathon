@@ -527,6 +527,11 @@ def test_auto_refund_worker_refunds_expired_locked_orders(
 
     original_sleep = asyncio.sleep
 
+    async def skip_control_notification() -> None:
+        return None
+
+    monkeypatch.setattr(main, "notify_control_of_refunds", skip_control_notification)
+
     async def stop_after_one_iteration(delay: float) -> None:
         if delay == 15:
             raise asyncio.CancelledError
@@ -545,6 +550,52 @@ def test_auto_refund_worker_refunds_expired_locked_orders(
     assert refund_instruction["accounts"][0] == client.registry["token_accounts"]["escrow"]
     assert refund_instruction["accounts"][2] == client.registry["token_accounts"]["user"]
     assert transaction_memos(client, 1) == [f"refund:{order_id}"]
+
+
+def test_refund_outbox_notifies_control_and_marks_success(client: Any, monkeypatch):
+    order_id = "outbox-order"
+    assert client.post(
+        "/lock", json={"order_id": order_id, "amount_gel": 1}
+    ).status_code == 200
+    refunded = client.post(
+        "/refund",
+        json={"order_id": order_id, "reason": "delivery_mismatch"},
+    )
+    assert refunded.status_code == 200
+
+    requests = []
+
+    class ControlResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    class ControlClient:
+        def __init__(self, timeout: float) -> None:
+            assert timeout == 5.0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, json, headers):
+            requests.append((url, json, headers))
+            return ControlResponse()
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", ControlClient)
+    monkeypatch.setenv("CONTROL_BASE_URL", "http://control.test/")
+    asyncio.run(main.notify_control_of_refunds())
+
+    payment = main.db.get_payment(order_id, main.DB_PATH)
+    assert payment is not None
+    assert payment["control_notified"] == 1
+    assert requests[0][0] == "http://control.test/webhooks/payments/refunded"
+    assert requests[0][1]["order_id"] == order_id
+    assert requests[0][1]["signature"] == refunded.json()["signature"]
+    assert requests[0][1]["reason"] == "delivery_mismatch"
+    assert requests[0][1]["refunded_at"] == refunded.json()["refunded_at"]
+    assert requests[0][2] == {"X-Internal-Token": "test-token"}
 
 
 def test_retry_checks_previous_signature_before_new_blockhash(client: Any) -> None:

@@ -9,6 +9,8 @@ interface ScenarioPreset {
   mandateId: string;
 }
 
+const SCENARIO_IDLE_TIMEOUT_MS = 35_000;
+
 interface TimelineEvent {
   id: number;
   event: string;
@@ -146,6 +148,20 @@ export default function ScenarioRunner({
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
+    let timedOut = false;
+    let receivedDone = false;
+    let receivedError = false;
+    let timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, SCENARIO_IDLE_TIMEOUT_MS);
+    const resetIdleTimeout = () => {
+      window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, SCENARIO_IDLE_TIMEOUT_MS);
+    };
     setMessage(nextMessage);
     setMandateId(nextMandateId);
     setError("");
@@ -169,11 +185,20 @@ export default function ScenarioRunner({
           mandate_id: trimmedMandateId || null,
         },
         (event) => {
-          if (!controller.signal.aborted) handleEvent(event);
+          if (!controller.signal.aborted) {
+            resetIdleTimeout();
+            receivedDone ||= event.event === "done";
+            receivedError ||= event.event === "error";
+            handleEvent(event);
+          }
         },
         controller.signal,
       );
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !receivedDone) {
+        const detail = "აგენტის SSE ნაკადი დასრულდა დასრულების event-ის გარეშე.";
+        setError((current) => current || detail);
+        appendEvent("stream_error", "ნაკადი ნაადრევად დაიხურა", detail, "error");
+      } else if (!controller.signal.aborted && !receivedError) {
         appendEvent(
           "stream_complete",
           "ნაკადი დასრულდა",
@@ -182,15 +207,18 @@ export default function ScenarioRunner({
         );
       }
     } catch (requestError) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted || timedOut) {
         const detail =
-          requestError instanceof Error
+          timedOut
+            ? "აგენტისგან პასუხი 35 წამზე მეტხანს არ მიღებულა. შეამოწმე Agent და Gemini სერვისები და სცადე თავიდან."
+            : requestError instanceof Error
             ? requestError.message
             : "აგენტთან კავშირი ვერ დამყარდა.";
-        setError(detail);
+        setError((current) => current || detail);
         appendEvent("stream_error", "ნაკადის შეცდომა", detail, "error");
       }
     } finally {
+      window.clearTimeout(timeoutId);
       if (controllerRef.current === controller) {
         controllerRef.current = null;
         setRunning(false);

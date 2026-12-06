@@ -90,7 +90,13 @@ class _FakeHTTPClient:
         self.calls.append(("GET", url, None))
         return self.response
 
-    async def post(self, url: str, *, json: dict[str, Any]) -> _FakeResponse:
+    async def post(
+        self,
+        url: str,
+        *,
+        json: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> _FakeResponse:
         self.calls.append(("POST", url, json))
         return self.response
 

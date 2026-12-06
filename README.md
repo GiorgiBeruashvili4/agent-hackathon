@@ -56,6 +56,23 @@ intentional:
   best-effort: a Devnet/RPC failure does not invalidate local chain verification.
 - The internal Control-to-Payments API and merchant webhooks use shared secrets.
   Set local secrets in `.env`; do not commit them.
+- Merchant `/admin/ship/{order_id}` and `/admin/deliver/{order_id}` accept
+  loopback requests for the local demo. Non-loopback callers must provide
+  `X-TrustCart-Admin-Secret` matching `MERCHANT_ADMIN_SECRET`; do not expose the
+  admin routes without configuring that server-side secret.
+- Delivery verdicts from non-loopback clients require
+  `X-TrustCart-Webhook-Secret`; local loopback development requests are accepted
+  only when Control is configured to bind to a loopback host. The Agent sends
+  the secret from its server-side environment, never from browser code.
+- Human approval secrets remain server-side: the UI submits approval decisions
+  to the Agent, which forwards them to Control. This demo approval proxy accepts
+  only loopback clients and loopback web origins; remote approvals require a
+  real user-authentication/session layer before deployment.
+- Payments retries timeout-refund notifications to
+  `POST /webhooks/payments/refunded` until Control confirms the order
+  reconciliation. Control persists lock, release, and refund signatures and
+  exposes `GET /payments/verify/{signature}` for live Devnet verification; the
+  UI also links each transaction to Solana Explorer.
 - Payments accepts `X-Control-Secret` (and the legacy `X-Internal-Token`
   header); Control and Payments must use the same configured shared secret.
   Bind `PAYMENTS_HOST` to the same host used to start Uvicorn. Non-loopback
@@ -73,7 +90,7 @@ intentional:
 | Product title conflicts with specifications | The agent comparison shows title and specification values separately and flags contradictions/unverified claims. Control separately checks the actual structured product specifications against the signed mandate; a failed must-have rule is `DENY`. |
 | Budget and human approval | A quote above the mandate's remaining budget is `DENY`. A valid quote above the Guard's `100 GEL` automatic-approval threshold is `ASK_HUMAN`; it waits for an authenticated human decision before any payment lock. The user must also explicitly request/select a purchase. |
 | Repeated requests or locks | Control stores purchase request IDs and rejects reuse for different request data. Payments uses `order_id` as a unique lock key: repeating a completed lock for the same amount returns its saved signature; a different amount or in-progress lock returns a conflict. Release/refund transitions are claimed atomically. |
-| Delivery mismatch or missing verification | A positive verdict releases escrow. A mismatch marks the order disputed and does not release funds. A still-locked payment is automatically refunded after `ESCROW_TIMEOUT_SEC` (default `120` seconds); the worker checks every 15 seconds. A mismatch is not itself an immediate refund transaction. |
+| Delivery mismatch or missing verification | A positive verdict releases escrow only after verification. A mismatch marks the order disputed and immediately requests a tGEL refund; a failed payment request leaves the order disputed for retry. A still-locked payment is automatically refunded after `ESCROW_TIMEOUT_SEC` (default `120` seconds); the worker checks every 15 seconds and retries Control reconciliation from a durable outbox. |
 | Merchant or RPC failure | Merchant MCP calls have a 10-second timeout; Control's merchant HTTP calls use a 5-second timeout. Payment confirmation checks the exact transaction after ambiguous send timeouts to avoid duplicate transfers. Devnet setup retries recognized rate limits with 1.5, 3, and 6 second backoffs. |
 | SQLite and demo service state | SQLite keeps the demo simple and locally inspectable, but it is not a horizontally scalable production datastore. Merchant quotes and orders are held in service memory, so a merchant restart loses them. Run one instance of each service for the demo. |
 
@@ -108,9 +125,9 @@ Pop-Location
 ```
 
 Edit `.env` and set `GEMINI_API_KEY`. For local development, configure matching
-values for `CONTROL_PAYMENTS_SECRET` and `INTERNAL_TOKEN`, and for
-`CONTROL_APPROVAL_SECRET` and `VITE_APPROVAL_SECRET` (put the Vite value in
-`web/.env.local`). Set a local `TRUSTCART_WEBHOOK_SECRET` as well. The example
+values for `CONTROL_PAYMENTS_SECRET` and `INTERNAL_TOKEN`, and set the
+server-side `CONTROL_APPROVAL_SECRET` and `TRUSTCART_WEBHOOK_SECRET`. Do not
+place approval secrets in `web/.env.local` or any `VITE_*` variable. The example
 values are development placeholders, not deployment credentials; use strong,
 unique values for any non-loopback deployment.
 

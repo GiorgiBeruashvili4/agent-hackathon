@@ -25,6 +25,7 @@ from agent.main import (
     PurchaseSelectionRequest,
     _handle_purchase_request,
     _run_tool_loop,
+    stream_agent_steps,
     stream_selected_purchase,
 )
 from agent.merchant import MerchantToolError
@@ -387,6 +388,71 @@ def test_shop_a_match_selects_product_and_submits_only_identifiers(
     assert not {"price", "wallet", "payout_wallet", "private_key"} & set(
         submitted_purchase.model_dump(mode="json")
     )
+
+
+def test_chat_purchase_with_unregistered_mandate_emits_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _ScriptedGemini(
+        [
+            _response(
+                _function_call("search_products", {"query": "laptop"}, "search-a")
+            ),
+            _response(
+                _function_call(
+                    "get_quote",
+                    {"product_id": "shop-a-laptop", "merchant_id": "shop-a"},
+                    "quote-a",
+                )
+            ),
+            _response(
+                _function_call(
+                    "request_purchase",
+                    {
+                        "product_id": "shop-a-laptop",
+                        "merchant_id": "shop-a",
+                        "quote_id": QUOTE_A,
+                    },
+                    "purchase-a",
+                )
+            ),
+            _response(types.Part(text="შესყიდვის მოთხოვნა დამუშავდა.")),
+        ]
+    )
+    merchant = _StubMerchant()
+    monkeypatch.setattr(
+        "agent.main.submit_purchase_request",
+        AsyncMock(
+            side_effect=ControlRequestError(
+                "Control returned HTTP 404: Mandate not found."
+            )
+        ),
+    )
+
+    async def run() -> list[dict[str, str]]:
+        return [
+            event
+            async for event in _run_tool_loop(
+                message="მინდა ლეპტოპის შეძენა მინიმუმ 16GB RAM-ით",
+                requirements=_requirements(),
+                client=client,  # type: ignore[arg-type]
+                model="stub-gemini",
+                session=merchant,  # type: ignore[arg-type]
+                merchant_tools=_merchant_tools(),
+                control_url="http://control.test",
+                mandate_id=MANDATE_ID,
+            )
+        ]
+
+    events = asyncio.run(run())
+    errors = [
+        json.loads(event["data"])
+        for event in events
+        if event["event"] == "error"
+    ]
+
+    assert any("Mandate not found" in event["message"] for event in errors)
+    assert events[-1]["event"] == "done"
 
 
 def test_explicit_purchase_intent_submits_when_gemini_stops_after_matching(
@@ -1115,6 +1181,69 @@ def test_selected_purchase_requirements_timeout_emits_error_and_done(
 
     assert [event["event"] for event in events][-2:] == ["error", "done"]
     assert "დრო ამოეწურა" in json.loads(events[-2]["data"])["message"]
+
+
+def test_chat_requirements_timeout_emits_error_and_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent import main as agent_main
+
+    async def slow_extract(*_: Any) -> Requirements:
+        await asyncio.sleep(1)
+        return _requirements()
+
+    monkeypatch.setattr(agent_main, "REQUIREMENTS_EXTRACTION_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(agent_main, "extract_requirements", slow_extract)
+
+    async def run() -> list[dict[str, str]]:
+        return [
+            event
+            async for event in stream_agent_steps(
+                "მინდა ლეპტოპი მინიმუმ 16GB RAM-ით",
+                _ScriptedGemini([]),  # type: ignore[arg-type]
+                "test-model",
+            )
+        ]
+
+    events = asyncio.run(run())
+
+    assert [event["event"] for event in events][-2:] == ["error", "done"]
+    assert "დრო ამოეწურა" in json.loads(events[-2]["data"])["message"]
+
+
+def test_tool_loop_gemini_timeout_emits_error_and_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent import main as agent_main
+
+    async def slow_generate(**_: Any) -> Any:
+        await asyncio.sleep(1)
+
+    client = SimpleNamespace(
+        aio=SimpleNamespace(
+            models=SimpleNamespace(generate_content=slow_generate),
+        )
+    )
+    monkeypatch.setattr(agent_main, "GEMINI_GENERATION_TIMEOUT_SECONDS", 0.001)
+
+    async def run() -> list[dict[str, str]]:
+        return [
+            event
+            async for event in _run_tool_loop(
+                message="მოძებნე ლეპტოპი",
+                requirements=_requirements(),
+                client=client,  # type: ignore[arg-type]
+                model="test-model",
+                session=_StubMerchant(),  # type: ignore[arg-type]
+                merchant_tools=_merchant_tools(),
+                control_url="http://control.test",
+            )
+        ]
+
+    events = asyncio.run(run())
+
+    assert "error" in [event["event"] for event in events]
+    assert events[-1]["event"] == "done"
 
 
 @pytest.mark.parametrize("timeout_tool", ["get_product", "get_quote"])

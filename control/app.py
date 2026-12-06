@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 
 from contracts.models import (
     ApprovalDecision,
@@ -14,6 +15,7 @@ from contracts.models import (
     MerchantWebhook,
     Order,
     OrderDetails,
+    PaymentRefundEvent,
     PurchaseRequest,
     PurchaseResponse,
 )
@@ -35,6 +37,25 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="TrustCart Control", lifespan=lifespan)
+
+
+def _is_loopback_request(request: Request) -> bool:
+    configured_host = getattr(
+        getattr(service, "config", None), "control_host", "127.0.0.1"
+    )
+    try:
+        if not ipaddress.ip_address(configured_host.strip("[]")).is_loopback:
+            return False
+    except ValueError:
+        if configured_host.casefold().rstrip(".") != "localhost":
+            return False
+    client = request.client
+    if client is None:
+        return False
+    try:
+        return ipaddress.ip_address(client.host).is_loopback
+    except ValueError:
+        return False
 
 
 @app.get("/health")
@@ -85,16 +106,45 @@ async def approve_order(
 
 @app.post("/orders/{order_id}/delivery-verdict", response_model=Order)
 async def delivery_verdict(
-    order_id: UUID, request: DeliveryVerdictRequest
+    order_id: UUID,
+    payload: DeliveryVerdictRequest,
+    http_request: Request,
+    secret: str | None = Header(
+        default=None, alias="X-TrustCart-Webhook-Secret"
+    ),
 ) -> Order:
+    if not _is_loopback_request(http_request) and not service.verify_webhook_secret(
+        secret
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Delivery verdict authentication required.",
+        )
     try:
-        return await service.delivery_verdict(order_id, request.matches_request)
+        return await service.delivery_verdict(
+            order_id, payload.matches_request, payload.note
+        )
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error).strip("'")) from None
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ControlServiceError as error:
         raise HTTPException(status_code=502, detail=str(error)) from None
+
+
+@app.post("/webhooks/payments/refunded", response_model=Order)
+async def payment_refunded(
+    event: PaymentRefundEvent,
+    secret: str | None = Header(default=None, alias="X-Internal-Token"),
+) -> Order:
+    if not service.verify_payments_secret(secret):
+        raise HTTPException(status_code=401, detail="Invalid payment authentication.")
+    try:
+        return await service.reconcile_refund(event)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error).strip("'")) from None
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
 
 
 @app.post("/webhooks/merchant", response_model=Order)
@@ -118,6 +168,14 @@ async def get_order(order_id: UUID) -> OrderDetails:
         return await service.get_order(order_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error).strip("'")) from None
+    except ControlServiceError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from None
+
+
+@app.get("/payments/verify/{signature}")
+async def verify_payment(signature: str):
+    try:
+        return await service.verify_payment(signature)
     except ControlServiceError as error:
         raise HTTPException(status_code=502, detail=str(error)) from None
 

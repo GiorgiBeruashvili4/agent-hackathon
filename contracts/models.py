@@ -173,6 +173,18 @@ class Order(ContractModel):
     guard_decision: GuardDecision
     merchant_order_id: str | None = None
     escrow_ref: str | None = None
+    lock_signature: str | None = None
+    lock_explorer_url: str | None = None
+    release_signature: str | None = None
+    release_explorer_url: str | None = None
+    released_at: AwareDatetime | None = None
+    refund_signature: str | None = None
+    refund_explorer_url: str | None = None
+    refund_reason: str | None = Field(default=None, max_length=500)
+    refunded_at: AwareDatetime | None = None
+    delivery_matches_request: bool | None = None
+    delivery_reason: str | None = Field(default=None, max_length=500)
+    delivery_checked_at: AwareDatetime | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -279,6 +291,14 @@ class DeliveryVerdictRequest(ContractModel):
     note: str = Field(default="", max_length=500)
 
 
+class PaymentRefundEvent(ContractModel):
+    order_id: UUID
+    signature: str = Field(min_length=1)
+    explorer_url: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=500)
+    refunded_at: AwareDatetime
+
+
 class AuditEvent(ContractModel):
     event_id: UUID = Field(default_factory=uuid4)
     timestamp: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -338,6 +358,11 @@ class PaymentTransactionResponse(ContractModel):
     status: Literal["ok"]
     signature: str = Field(min_length=1)
     explorer_url: str = Field(min_length=1)
+
+
+class PaymentRefundResponse(PaymentTransactionResponse):
+    reason: str = Field(min_length=1, max_length=500)
+    refunded_at: AwareDatetime
 
 
 class PaymentMemoRequest(ContractModel):

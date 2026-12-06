@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Literal
 from urllib.parse import quote
@@ -7,7 +8,7 @@ from urllib.parse import quote
 import httpx2
 from pydantic import BaseModel, ConfigDict
 
-from contracts.models import PurchaseRequest
+from contracts.models import ApprovalDecision, PurchaseRequest
 
 
 class ControlRequestError(RuntimeError):
@@ -171,6 +172,36 @@ async def submit_purchase_request(
     )
 
 
+async def submit_approval_decision(
+    approval: ApprovalDecision,
+    control_url: str,
+    secret: str,
+) -> None:
+    try:
+        async with httpx2.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                f"{control_url.rstrip('/')}/approvals",
+                json=approval.model_dump(mode="json", exclude_none=True),
+                headers={"X-Approval-Secret": secret},
+            )
+        response.raise_for_status()
+    except httpx2.TimeoutException as exc:
+        raise ControlRequestError(
+            "Control approval request timed out.",
+            timed_out=True,
+        ) from exc
+    except httpx2.HTTPStatusError as exc:
+        detail = _response_detail(exc.response)
+        message = f"Control returned HTTP {exc.response.status_code}"
+        if detail:
+            message = f"{message}: {detail}"
+        raise ControlRequestError(message) from exc
+    except httpx2.HTTPError as exc:
+        raise ControlRequestError(
+            "Control approval request failed because Control could not be reached."
+        ) from exc
+
+
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -233,11 +264,18 @@ async def submit_delivery_verdict(
     control_url: str,
 ) -> None:
     encoded_order_id = quote(order_id, safe="")
+    secret = os.getenv("TRUSTCART_WEBHOOK_SECRET", "").strip()
+    headers = (
+        {"X-TrustCart-Webhook-Secret": secret}
+        if secret
+        else {}
+    )
     try:
         async with httpx2.AsyncClient(timeout=10.0) as client:
             response = await client.post(
                 f"{control_url.rstrip('/')}/orders/{encoded_order_id}/delivery-verdict",
                 json={"matches_request": matches_request, "note": note[:500]},
+                headers=headers,
             )
         response.raise_for_status()
     except httpx2.TimeoutException as exc:

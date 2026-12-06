@@ -6,11 +6,13 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -46,6 +48,7 @@ class RefundRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     order_id: str = Field(min_length=1, max_length=128)
+    reason: str = Field(default="buyer_requested", min_length=1, max_length=500)
 
 
 class MemoRequest(BaseModel):
@@ -291,15 +294,25 @@ async def release_funds(body: ReleaseRequest, request: Request) -> dict[str, str
 
 @app.post("/refund", dependencies=internal_auth)
 async def refund_funds(body: RefundRequest, request: Request) -> dict[str, str]:
-    return await refund_order(body.order_id, request.app)
+    return await refund_order(body.order_id, request.app, body.reason)
 
 
-async def refund_order(order_id: str, application: FastAPI) -> dict[str, str]:
+async def refund_order(
+    order_id: str,
+    application: FastAPI,
+    reason: str = "escrow_timeout",
+) -> dict[str, str]:
     payment = db.get_payment(order_id, DB_PATH)
     if payment is None:
         raise HTTPException(status_code=404, detail="Order is not locked")
     if payment["status"] == "REFUNDED" and payment["refund_signature"]:
-        return transaction_result(payment["refund_signature"])
+        return {
+            **transaction_result(payment["refund_signature"]),
+            "reason": payment.get("refund_reason") or reason,
+            "refunded_at": datetime.fromtimestamp(
+                payment.get("refunded_at") or time.time(), tz=UTC
+            ).isoformat(),
+        }
     if payment["status"] != "LOCKED":
         raise HTTPException(status_code=409, detail="Order cannot be refunded")
     if not db.claim_transition(order_id, "REFUNDING", DB_PATH):
@@ -318,8 +331,26 @@ async def refund_order(order_id: str, application: FastAPI) -> dict[str, str]:
     except HTTPException:
         db.restore_locked(order_id, "REFUNDING", DB_PATH)
         raise
-    db.finish_transition(order_id, "REFUNDING", result["signature"], DB_PATH)
-    return result
+    db.finish_transition(
+        order_id,
+        "REFUNDING",
+        result["signature"],
+        DB_PATH,
+        reason=reason,
+    )
+    payment = db.get_payment(order_id, DB_PATH)
+    if payment is None or payment.get("refunded_at") is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Refund completed but its confirmation could not be loaded.",
+        )
+    return {
+        **result,
+        "reason": payment.get("refund_reason") or reason,
+        "refunded_at": datetime.fromtimestamp(
+            payment["refunded_at"], tz=UTC
+        ).isoformat(),
+    }
 
 
 @app.post("/memo", dependencies=internal_auth)
@@ -346,7 +377,11 @@ async def auto_refund_worker(application: FastAPI) -> None:
         cutoff = time.time() - timeout_seconds
         for payment in db.list_expired_locks(cutoff, DB_PATH):
             try:
-                await refund_order(payment["order_id"], application)
+                await refund_order(
+                    payment["order_id"],
+                    application,
+                    "escrow_timeout",
+                )
             except HTTPException as exc:
                 logger.error(
                     "Automatic refund failed for order %s: %s",
@@ -358,4 +393,38 @@ async def auto_refund_worker(application: FastAPI) -> None:
                     "Unexpected automatic refund failure for order %s",
                     payment["order_id"],
                 )
+        await notify_control_of_refunds()
         await asyncio.sleep(15)
+
+
+async def notify_control_of_refunds() -> None:
+    control_url = os.getenv("CONTROL_BASE_URL", "http://127.0.0.1:8002").rstrip("/")
+    secret = _shared_secret()
+    for payment in db.list_unnotified_refunds(DB_PATH):
+        refunded_at = payment.get("refunded_at")
+        payload = {
+            "order_id": payment["order_id"],
+            "signature": payment["refund_signature"],
+            "explorer_url": transaction_result(payment["refund_signature"])[
+                "explorer_url"
+            ],
+            "reason": payment.get("refund_reason") or "escrow_timeout",
+            "refunded_at": datetime.fromtimestamp(
+                refunded_at or time.time(), tz=UTC
+            ).isoformat(),
+        }
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.post(
+                    f"{control_url}/webhooks/payments/refunded",
+                    json=payload,
+                    headers={"X-Internal-Token": secret},
+                )
+                response.raise_for_status()
+        except httpx.HTTPError:
+            logger.exception(
+                "Control refund reconciliation failed for order %s",
+                payment["order_id"],
+            )
+        else:
+            db.mark_control_notified(payment["order_id"], DB_PATH)

@@ -11,8 +11,6 @@ const agentApiUrl = (
 const controlApiUrl = (
   import.meta.env.VITE_CONTROL_API_URL || "http://localhost:8002"
 ).replace(/\/$/, "");
-const approvalSecret =
-  import.meta.env.VITE_APPROVAL_SECRET || "dev-approval-secret-change-me";
 
 export async function streamPost(
   url: string,
@@ -49,6 +47,7 @@ export async function streamPost(
   let buffer = "";
   let eventName = "message";
   let dataLines: string[] = [];
+  let receivedDone = false;
 
   const dispatch = () => {
     if (dataLines.length === 0) {
@@ -63,6 +62,7 @@ export async function streamPost(
     } catch {
       data = { message: rawData };
     }
+    receivedDone ||= eventName === "done";
     onEvent({ event: eventName, data });
     eventName = "message";
     dataLines = [];
@@ -89,6 +89,10 @@ export async function streamPost(
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
       lines.forEach(processLine);
+      if (receivedDone) {
+        await reader.cancel();
+        return;
+      }
       if (done) {
         if (buffer) processLine(buffer);
         dispatch();
@@ -113,16 +117,23 @@ export async function submitApprovalDecision(
   };
   if (reason?.trim()) payload.reason = reason.trim();
 
-  const response = await fetch(controlEndpoint("/approvals"), {
+  const response = await fetch(agentEndpoint("/approvals"), {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Approval-Secret": approvalSecret,
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error(`დამტკიცების მოთხოვნა ვერ გაიგზავნა (${response.status}).`);
+    const body = await response.text();
+    let message = `დამტკიცების მოთხოვნა ვერ გაიგზავნა (${response.status}).`;
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (isRecord(parsed) && typeof parsed.detail === "string") {
+        message = parsed.detail;
+      }
+    } catch {
+      if (body.trim()) message = body;
+    }
+    throw new Error(message);
   }
 }
 
