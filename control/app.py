@@ -93,6 +93,8 @@ async def delivery_verdict(
         raise HTTPException(status_code=404, detail=str(error).strip("'")) from None
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
+    except ControlServiceError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from None
 
 
 @app.post("/webhooks/merchant", response_model=Order)

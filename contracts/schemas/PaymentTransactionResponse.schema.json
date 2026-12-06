@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "explorer_url": {
+      "minLength": 1,
+      "title": "Explorer Url",
+      "type": "string"
+    },
+    "signature": {
+      "minLength": 1,
+      "title": "Signature",
+      "type": "string"
+    },
+    "status": {
+      "const": "ok",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "signature",
+    "explorer_url"
+  ],
+  "title": "PaymentTransactionResponse",
+  "type": "object"
+}

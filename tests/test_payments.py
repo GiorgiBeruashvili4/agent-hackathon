@@ -10,6 +10,7 @@ from solders.hash import Hash
 from solders.keypair import Keypair
 from solders.transaction import Transaction
 
+from contracts.models import PaymentLockResponse
 from payments import main
 from payments.solana_client import MEMO_PROGRAM_ID, TOKEN_PROGRAM_ID, SolanaClient
 
@@ -163,6 +164,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         lambda timeout: MockAsyncClient(rpc, timeout),
     )
     monkeypatch.setenv("INTERNAL_TOKEN", "test-token")
+    monkeypatch.delenv("CONTROL_PAYMENTS_SECRET", raising=False)
+    monkeypatch.setenv("PAYMENTS_HOST", "127.0.0.1")
     monkeypatch.setattr(
         main,
         "SolanaClient",
@@ -197,6 +200,9 @@ def test_lock_happy_path_and_idempotency(client: Any) -> None:
 
     assert first.status_code == 200
     assert second.status_code == 200
+    lock_response = PaymentLockResponse.model_validate(first.json())
+    assert lock_response.escrow_ref == first.json()["signature"]
+    assert lock_response.status == "ok"
     assert second.json()["signature"] == first.json()["signature"]
     assert first.json()["explorer_url"].endswith(
         f"/{first.json()['signature']}?cluster=devnet"
@@ -385,6 +391,105 @@ def test_memo_writes_audit_prefix_on_chain(client: Any) -> None:
     assert response.json()["signature"]
     assert client.rpc.sent_transactions == 1
     assert transaction_memos(client, 0) == ["audit:invoice-hash-123"]
+
+
+def test_health_is_public_and_reports_ok(client: Any) -> None:
+    client.headers.pop("X-Internal-Token")
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_lock_accepts_control_contract_metadata(client: Any) -> None:
+    response = client.post(
+        "/lock",
+        json={
+            "order_id": "control-contract-lock",
+            "amount_gel": 1,
+            "currency": "GEL",
+            "payout_wallet": "registered-wallet",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["escrow_ref"] == response.json()["signature"]
+
+
+def test_control_secret_header_authorizes_lock_release_refund_and_memo(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", "control-test-token")
+    client.headers.pop("X-Internal-Token")
+    headers = {"X-Control-Secret": "control-test-token"}
+
+    locked_release = client.post(
+        "/lock",
+        headers=headers,
+        json={"order_id": "control-release", "amount_gel": 1},
+    )
+    released = client.post(
+        "/release",
+        headers=headers,
+        json={"order_id": "control-release", "merchant_id": "shop_a"},
+    )
+    locked_refund = client.post(
+        "/lock",
+        headers=headers,
+        json={"order_id": "control-refund", "amount_gel": 1},
+    )
+    refunded = client.post(
+        "/refund",
+        headers=headers,
+        json={"order_id": "control-refund"},
+    )
+    memo = client.post(
+        "/memo",
+        headers=headers,
+        json={"hash": "control-audit-hash"},
+    )
+
+    assert [
+        locked_release.status_code,
+        released.status_code,
+        locked_refund.status_code,
+        refunded.status_code,
+        memo.status_code,
+    ] == [200, 200, 200, 200, 200]
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10"])
+@pytest.mark.parametrize("secret", ["", "change-me", main.DEFAULT_PAYMENTS_SECRET])
+def test_non_loopback_payments_rejects_default_or_missing_secret(
+    monkeypatch: pytest.MonkeyPatch, host: str, secret: str
+) -> None:
+    monkeypatch.setenv("PAYMENTS_HOST", host)
+    monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", secret)
+    monkeypatch.delenv("INTERNAL_TOKEN", raising=False)
+
+    with pytest.raises(RuntimeError, match="non-default CONTROL_PAYMENTS_SECRET"):
+        main.validate_payments_config()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "[::1]"])
+def test_loopback_payments_allows_development_secret(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setenv("PAYMENTS_HOST", host)
+    monkeypatch.delenv("CONTROL_PAYMENTS_SECRET", raising=False)
+    monkeypatch.delenv("INTERNAL_TOKEN", raising=False)
+
+    main.validate_payments_config()
+
+
+def test_non_loopback_payments_accepts_custom_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PAYMENTS_HOST", "0.0.0.0")
+    monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", "custom-control-token")
+
+    main.validate_payments_config()
 
 
 def test_verify_returns_balance_delta_and_memo(client: Any) -> None:

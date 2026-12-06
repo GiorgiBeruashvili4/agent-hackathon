@@ -4,8 +4,10 @@
 !.env.example
 *.pem
 *.key
+*.key.json
 *wallet*.json
 *keypair*.json
+payments/.keys/
 
 # Python
 __pycache__/
