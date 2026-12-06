@@ -745,6 +745,7 @@ def test_order_persists_through_approval_delivery_verdict_and_audit(
     assert created and response.order is not None
     order_id = response.order.order_id
     store.transition(order_id, OrderState.AWAITING_HUMAN)
+    release_calls = []
 
     def merchant_handler(http_request: Request) -> Response:
         if http_request.method == "GET":
@@ -769,6 +770,14 @@ def test_order_persists_through_approval_delivery_verdict_and_audit(
 
         async def memo(self, memo_request):
             return True
+
+        async def release_payment(self, released_order_id, merchant_id):
+            release_calls.append((released_order_id, merchant_id))
+            return PaymentTransactionResponse(
+                status="ok",
+                signature="confirmed-release-signature",
+                explorer_url="https://example.invalid/release",
+            )
 
     registry_path = (
         Path(__file__).parents[1] / "merchant" / "data" / "registry.json"
@@ -845,6 +854,7 @@ def test_order_persists_through_approval_delivery_verdict_and_audit(
     assert verdict.status_code == 200
     assert final_order.status_code == 200
     assert final_order.json()["state"] == OrderState.DELIVERY_VERIFIED.value
+    assert release_calls == [(order_id, "shop_a")]
     assert audit.status_code == 200
     assert audit.json()["verification"]["valid"] is True
     assert any(
@@ -1146,7 +1156,7 @@ async def _allowed_purchase_flow(
     assert store.verify_chain()["valid"] is True
 
 
-def test_payments_client_uses_control_header_and_service_contracts(tmp_path):
+def test_payments_client_uses_internal_token_and_service_contracts(tmp_path):
     requests = []
 
     async def handle_request(request):
@@ -1211,7 +1221,7 @@ def test_payments_client_uses_control_header_and_service_contracts(tmp_path):
         "/memo",
     ]
     assert all(
-        request.headers["X-Control-Secret"] == "shared-test-secret"
+        request.headers["X-Internal-Token"] == "shared-test-secret"
         for request in requests
     )
     assert json.loads(requests[1].content) == {
@@ -1310,7 +1320,7 @@ def test_payments_client_integrates_with_payments_app(tmp_path, monkeypatch):
     lock, release, memo_ok, health = asyncio.run(exercise_integration())
 
     assert lock.escrow_ref == "transfer-1"
-    assert lock.signature == "transfer-1"
+    assert lock.signature is None
     assert release.signature == "transfer-2"
     assert memo_ok is True
     assert health.status_code == 200

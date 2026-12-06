@@ -95,8 +95,13 @@ def test_audit_memo_adapts_hash_field_to_payments_api() -> None:
     ]
 
 
-def test_control_uses_payments_internal_token(monkeypatch) -> None:
+def test_control_prefers_control_payments_secret_with_internal_token_fallback(
+    monkeypatch,
+) -> None:
     monkeypatch.setenv("INTERNAL_TOKEN", "payments-internal-token")
     monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", "legacy-control-secret")
 
+    assert load_config().payments_secret == "legacy-control-secret"
+
+    monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", "")
     assert load_config().payments_secret == "payments-internal-token"

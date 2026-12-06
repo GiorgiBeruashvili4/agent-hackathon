@@ -75,13 +75,8 @@ def load_config() -> ControlConfig:
             "PAYMENTS_BASE_URL", "http://127.0.0.1:8003"
         ).rstrip("/"),
         payments_secret=(
-<<<<<<< HEAD
-            os.getenv("INTERNAL_TOKEN", "").strip()
-            or os.getenv("CONTROL_PAYMENTS_SECRET", "").strip()
-=======
             os.getenv("CONTROL_PAYMENTS_SECRET", "").strip()
             or os.getenv("INTERNAL_TOKEN", "").strip()
->>>>>>> origin/main
         ),
         webhook_secret=os.getenv("TRUSTCART_WEBHOOK_SECRET", ""),
         approval_secret=approval_secret,
