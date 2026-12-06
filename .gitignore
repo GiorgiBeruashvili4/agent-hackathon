@@ -4,17 +4,13 @@
 !.env.example
 *.pem
 *.key
-<<<<<<< HEAD
+
 .keys
-*wallet*.json
-*keypair*.json
-/payments/.keys/
-=======
 *.key.json
 *wallet*.json
 *keypair*.json
+/payments/.keys/
 payments/.keys/
->>>>>>> origin/main
 
 # Python
 __pycache__/
