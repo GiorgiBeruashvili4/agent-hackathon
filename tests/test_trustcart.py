@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import httpx
 from nacl.signing import SigningKey
 from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
 
@@ -25,6 +26,9 @@ from contracts.models import (
     MerchantIdentity,
     MerchantWebhook,
     PaymentLockResponse,
+    PaymentLockRequest,
+    PaymentMemoRequest,
+    PaymentTransactionResponse,
     MustHaveCondition,
     Product,
     PurchaseRequest,
@@ -40,7 +44,8 @@ from control.config import (
 from control.database import ControlStore, PurchaseRequestConflict
 from control.guard import evaluate_guard
 from control.injection import scan_product_text
-from control.service import ControlService
+from control.payments_client import PaymentsClient, PaymentsClientError
+from control.service import ControlService, ControlServiceError
 from merchant.config import MerchantConfig
 from merchant.service import MerchantService
 from scripts import generate_merchant_keys as merchant_keygen
@@ -1002,7 +1007,23 @@ def test_allowed_purchase_locks_payment_then_creates_merchant_order(
     asyncio.run(_allowed_purchase_flow(tmp_path, monkeypatch))
 
 
-async def _allowed_purchase_flow(tmp_path, monkeypatch):
+def test_verified_delivery_does_not_finalize_when_payment_release_fails(
+    tmp_path, monkeypatch
+):
+    asyncio.run(
+        _allowed_purchase_flow(tmp_path, monkeypatch, release_fails=True)
+    )
+
+
+def test_disputed_delivery_does_not_release_payment(tmp_path, monkeypatch):
+    asyncio.run(
+        _allowed_purchase_flow(tmp_path, monkeypatch, delivery_matches=False)
+    )
+
+
+async def _allowed_purchase_flow(
+    tmp_path, monkeypatch, *, release_fails=False, delivery_matches=True
+):
     merchant_key = SigningKey.generate()
     merchant_seed = _encoded(bytes(merchant_key))
     merchant_data = tmp_path / "merchant-data"
@@ -1045,6 +1066,7 @@ async def _allowed_purchase_flow(tmp_path, monkeypatch):
     store.store_mandate(mandate)
 
     lock_calls = 0
+    release_calls = []
 
     class PaymentsStub:
         async def lock(self, request):
@@ -1055,6 +1077,12 @@ async def _allowed_purchase_flow(tmp_path, monkeypatch):
 
         async def memo(self, request):
             return True
+
+        async def release_payment(self, order_id, merchant_id):
+            release_calls.append((order_id, merchant_id))
+            assert store.get_order(order_id).state == OrderState.DELIVERED
+            if release_fails:
+                raise PaymentsClientError("simulated release failure")
 
     config = ControlConfig(
         db_path=tmp_path / "control.db",
@@ -1093,7 +1121,231 @@ async def _allowed_purchase_flow(tmp_path, monkeypatch):
     assert retry.order is not None
     assert retry.order.order_id == response.order.order_id
     assert lock_calls == 1
+
+    await service._transition(
+        response.order.order_id, OrderState.SHIPPED, "order.shipped"
+    )
+    await service._transition(
+        response.order.order_id, OrderState.DELIVERED, "order.delivered"
+    )
+    if release_fails:
+        with pytest.raises(ControlServiceError, match="release failed"):
+            await service.delivery_verdict(response.order.order_id, True)
+        assert store.get_order(response.order.order_id).state == OrderState.DELIVERED
+        assert len(release_calls) == 1
+    else:
+        final_order = await service.delivery_verdict(
+            response.order.order_id, delivery_matches
+        )
+        if delivery_matches:
+            assert final_order.state == OrderState.DELIVERY_VERIFIED
+            assert release_calls == [(response.order.order_id, "shop_a")]
+        else:
+            assert final_order.state == OrderState.DELIVERY_DISPUTED
+            assert release_calls == []
     assert store.verify_chain()["valid"] is True
+
+
+def test_payments_client_uses_control_header_and_service_contracts(tmp_path):
+    requests = []
+
+    async def handle_request(request):
+        requests.append(request)
+        if request.url.path == "/lock":
+            body = {
+                "escrow_ref": "mock-lock-signature",
+                "status": "ok",
+                "signature": "mock-lock-signature",
+                "explorer_url": "https://example.invalid/lock",
+            }
+        else:
+            body = {
+                "status": "ok",
+                "signature": "mock-transaction",
+                "explorer_url": "https://example.invalid/transaction",
+            }
+        return httpx.Response(200, json=body)
+
+    config = ControlConfig(
+        db_path=tmp_path / "payments-client.db",
+        registry_path=tmp_path / "registry.json",
+        merchant_base_url="http://merchant.test",
+        payments_base_url="http://payments.test",
+        payments_secret="shared-test-secret",
+        webhook_secret="unused-test-webhook",
+        approval_secret="unused-test-approval-secret",
+        audit_memo_every=100,
+    )
+    payments = PaymentsClient(
+        config, http_transport=httpx.MockTransport(handle_request)
+    )
+    order_id = uuid4()
+    event_id = uuid4()
+
+    async def send_requests():
+        lock = await payments.lock(
+            PaymentLockRequest(
+                order_id=order_id,
+                amount_gel=Decimal("10.00"),
+                payout_wallet="registered-wallet",
+            )
+        )
+        release = await payments.release_payment(order_id, "shop_a")
+        memo_ok = await payments.memo(
+            PaymentMemoRequest(event_id=event_id, entry_hash="a" * 64)
+        )
+        return lock, release, memo_ok
+
+    lock, release, memo_ok = asyncio.run(send_requests())
+
+    assert lock.escrow_ref == "mock-lock-signature"
+    assert release == PaymentTransactionResponse(
+        status="ok",
+        signature="mock-transaction",
+        explorer_url="https://example.invalid/transaction",
+    )
+    assert memo_ok is True
+    assert [request.url.path for request in requests] == [
+        "/lock",
+        "/release",
+        "/memo",
+    ]
+    assert all(
+        request.headers["X-Control-Secret"] == "shared-test-secret"
+        for request in requests
+    )
+    assert json.loads(requests[1].content) == {
+        "order_id": str(order_id),
+        "merchant_id": "shop_a",
+    }
+
+
+def test_payments_client_integrates_with_payments_app(tmp_path, monkeypatch):
+    import payments.main as payments_app
+    from solders.keypair import Keypair
+
+    registry = {
+        "decimals": 6,
+        "tgel_mint": str(Keypair().pubkey()),
+        "token_accounts": {
+            "user": str(Keypair().pubkey()),
+            "escrow": str(Keypair().pubkey()),
+        },
+        "merchants": {
+            "shop_a": {"payout_token_account": str(Keypair().pubkey())}
+        },
+    }
+    registry_path = tmp_path / "payments-registry.json"
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setattr(payments_app, "REGISTRY_PATH", registry_path)
+    monkeypatch.setattr(payments_app, "DB_PATH", tmp_path / "payments.db")
+    monkeypatch.setenv("PAYMENTS_HOST", "127.0.0.1")
+    monkeypatch.setenv("CONTROL_PAYMENTS_SECRET", "shared-integration-secret")
+    monkeypatch.delenv("INTERNAL_TOKEN", raising=False)
+
+    class FakeSolana:
+        def __init__(self):
+            self.transfer_count = 0
+            self.memos = []
+
+        async def transfer_checked(self, **kwargs):
+            self.transfer_count += 1
+            signature = f"transfer-{self.transfer_count}"
+            return {
+                "status": "ok",
+                "signature": signature,
+                "explorer_url": f"https://example.invalid/{signature}",
+            }
+
+        async def write_memo(self, memo):
+            self.memos.append(memo)
+            return {
+                "status": "ok",
+                "signature": "memo-signature",
+                "explorer_url": "https://example.invalid/memo",
+            }
+
+        async def verify_transaction(self, signature):
+            return {"signature": signature}
+
+    fake_solana = FakeSolana()
+    monkeypatch.setattr(payments_app, "SolanaClient", lambda: fake_solana)
+    config = ControlConfig(
+        db_path=tmp_path / "unused-control.db",
+        registry_path=registry_path,
+        merchant_base_url="http://merchant.test",
+        payments_base_url="http://payments.test",
+        payments_secret="shared-integration-secret",
+        webhook_secret="unused-test-webhook",
+        approval_secret="unused-test-approval-secret",
+        audit_memo_every=100,
+    )
+    order_id = uuid4()
+    event_id = uuid4()
+
+    async def exercise_integration():
+        async with payments_app.app.router.lifespan_context(payments_app.app):
+            client = PaymentsClient(
+                config,
+                http_transport=httpx.ASGITransport(app=payments_app.app),
+            )
+            lock = await client.lock(
+                PaymentLockRequest(
+                    order_id=order_id,
+                    amount_gel=Decimal("10.00"),
+                    payout_wallet="registered-wallet",
+                )
+            )
+            release = await client.release_payment(order_id, "shop_a")
+            memo_ok = await client.memo(
+                PaymentMemoRequest(event_id=event_id, entry_hash="b" * 64)
+            )
+            async with AsyncClient(
+                transport=ASGITransport(app=payments_app.app),
+                base_url="http://payments.test",
+            ) as health_client:
+                health = await health_client.get("/health")
+            return lock, release, memo_ok, health
+
+    lock, release, memo_ok, health = asyncio.run(exercise_integration())
+
+    assert lock.escrow_ref == "transfer-1"
+    assert lock.signature == "transfer-1"
+    assert release.signature == "transfer-2"
+    assert memo_ok is True
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+    assert fake_solana.memos == [f"audit:{'b' * 64}"]
+    assert payments_app.db.get_payment(str(order_id), payments_app.DB_PATH)[
+        "status"
+    ] == "RELEASED"
+
+
+def test_delivery_endpoint_returns_502_when_release_fails(monkeypatch):
+    import control.app as control_app
+
+    async def fail_release(order_id, matches_request):
+        raise ControlServiceError("Payments escrow release failed.")
+
+    monkeypatch.setattr(
+        control_app,
+        "service",
+        SimpleNamespace(delivery_verdict=fail_release),
+    )
+
+    async def send_request():
+        async with AsyncClient(
+            transport=ASGITransport(app=control_app.app),
+            base_url="http://control.test",
+        ) as client:
+            return await client.post(
+                f"/orders/{uuid4()}/delivery-verdict",
+                json={"matches_request": True},
+            )
+
+    response = asyncio.run(send_request())
+
+    assert response.status_code == 502
 
 
 def test_merchant_get_quote_is_signed_end_to_end(tmp_path, monkeypatch):

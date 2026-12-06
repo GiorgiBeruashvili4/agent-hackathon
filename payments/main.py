@@ -1,4 +1,6 @@
 import asyncio
+import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -6,10 +8,11 @@ import time
 from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from payments import db
 from payments.solana_client import SolanaClient, SolanaRPCError
@@ -20,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = PROJECT_ROOT / "registry.json"
 DB_PATH = db.DB_PATH
 DECIMALS_DEFAULT = 6
+DEFAULT_PAYMENTS_SECRET = "trustcart-local-dev-payments-secret-change-before-deploy"
 
 
 class LockRequest(BaseModel):
@@ -27,6 +31,8 @@ class LockRequest(BaseModel):
 
     order_id: str = Field(min_length=1, max_length=128)
     amount_gel: float = Field(gt=0, allow_inf_nan=False)
+    currency: Literal["GEL"] = "GEL"
+    payout_wallet: str | None = None
 
 
 class ReleaseRequest(BaseModel):
@@ -45,14 +51,82 @@ class RefundRequest(BaseModel):
 class MemoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    hash: str = Field(min_length=1, max_length=512)
+    hash: str | None = Field(default=None, min_length=1, max_length=512)
+    event_id: UUID | None = None
+    entry_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def validate_memo_reference(self) -> "MemoRequest":
+        legacy_payload = self.hash is not None
+        control_payload = self.event_id is not None and self.entry_hash is not None
+        partial_control_payload = (self.event_id is None) != (self.entry_hash is None)
+        if partial_control_payload or legacy_payload == control_payload:
+            raise ValueError(
+                "Provide either hash or both event_id and entry_hash."
+            )
+        return self
+
+    @property
+    def memo_hash(self) -> str:
+        if self.entry_hash is not None:
+            return self.entry_hash
+        if self.hash is not None:
+            return self.hash
+        raise ValueError("Memo request has no audit hash.")
+
+
+def _shared_secret() -> str:
+    return (
+        os.getenv("CONTROL_PAYMENTS_SECRET", "").strip()
+        or os.getenv("INTERNAL_TOKEN", "").strip()
+        or DEFAULT_PAYMENTS_SECRET
+    )
+
+
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip().casefold().rstrip(".")
+    if normalized == "localhost":
+        return True
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_payments_config() -> None:
+    host = os.getenv("PAYMENTS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    secret = _shared_secret()
+    insecure_secret = (
+        secret in {
+            DEFAULT_PAYMENTS_SECRET,
+            "change-me",
+        }
+        or secret.lower().startswith(
+            ("replace_", "replace-", "your_", "your-", "placeholder")
+        )
+    )
+    if not _is_loopback_host(host) and insecure_secret:
+        raise RuntimeError(
+            "Set a non-default CONTROL_PAYMENTS_SECRET when PAYMENTS_HOST is not loopback."
+        )
 
 
 def require_internal_token(
-    x_internal_token: Annotated[str | None, Header()] = None,
+    x_control_secret: Annotated[
+        str | None, Header(alias="X-Control-Secret")
+    ] = None,
+    x_internal_token: Annotated[
+        str | None, Header(alias="X-Internal-Token")
+    ] = None,
 ) -> None:
-    expected = os.getenv("INTERNAL_TOKEN", "change-me")
-    if x_internal_token is None or x_internal_token != expected:
+    provided = (
+        x_control_secret
+        if x_control_secret is not None
+        else x_internal_token
+    )
+    if provided is None or not hmac.compare_digest(provided, _shared_secret()):
         raise HTTPException(status_code=401, detail="Invalid internal token")
 
 
@@ -89,6 +163,13 @@ def transaction_result(signature: str) -> dict[str, str]:
     }
 
 
+def lock_transaction_result(signature: str) -> dict[str, str]:
+    return {
+        **transaction_result(signature),
+        "escrow_ref": signature,
+    }
+
+
 async def execute_transfer(
     application: FastAPI,
     source_name: str,
@@ -119,6 +200,7 @@ async def execute_transfer(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_payments_config()
     db.init_db(DB_PATH)
     app.state.solana = SolanaClient()
     worker = asyncio.create_task(auto_refund_worker(app))
@@ -136,6 +218,11 @@ app = FastAPI(title="TrustCart Payments", lifespan=lifespan)
 internal_auth = [Depends(require_internal_token)]
 
 
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.post("/lock", dependencies=internal_auth)
 async def lock_funds(body: LockRequest, request: Request) -> dict[str, str]:
     registry = read_registry()
@@ -150,7 +237,7 @@ async def lock_funds(body: LockRequest, request: Request) -> dict[str, str]:
                     status_code=409, detail="Order was already locked for a different amount"
                 )
             if existing["lock_signature"]:
-                return transaction_result(existing["lock_signature"])
+                return lock_transaction_result(existing["lock_signature"])
         raise HTTPException(status_code=409, detail="Order lock is already being processed")
 
     if not db.create_payment(body.order_id, amount_raw, time.time(), DB_PATH):
@@ -164,7 +251,7 @@ async def lock_funds(body: LockRequest, request: Request) -> dict[str, str]:
     except HTTPException:
         raise
     db.set_lock_signature(body.order_id, result["signature"], DB_PATH)
-    return result
+    return lock_transaction_result(result["signature"])
 
 
 @app.post("/release", dependencies=internal_auth)
@@ -238,7 +325,7 @@ async def refund_order(order_id: str, application: FastAPI) -> dict[str, str]:
 @app.post("/memo", dependencies=internal_auth)
 async def write_audit_memo(body: MemoRequest, request: Request) -> dict[str, str]:
     try:
-        return await request.app.state.solana.write_memo(f"audit:{body.hash}")
+        return await request.app.state.solana.write_memo(f"audit:{body.memo_hash}")
     except SolanaRPCError as exc:
         logger.exception("Solana audit memo transaction failed")
         raise HTTPException(status_code=502, detail=str(exc)) from exc

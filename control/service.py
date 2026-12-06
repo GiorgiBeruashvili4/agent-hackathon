@@ -393,6 +393,22 @@ class ControlService:
     async def _delivery_verdict(
         self, order: Order, matches_request: bool, actor: str
     ) -> Order:
+        if matches_request:
+            try:
+                await self.payments.release_payment(
+                    order.order_id, order.merchant_id
+                )
+            except PaymentsClientError:
+                raise ControlServiceError(
+                    "Payments escrow release failed; order remains delivered."
+                ) from None
+            await self._audit(
+                "payment.released",
+                {
+                    "order_id": str(order.order_id),
+                    "merchant_id": order.merchant_id,
+                },
+            )
         target = (
             OrderState.DELIVERY_VERIFIED
             if matches_request
